@@ -20,14 +20,18 @@
         });
     } catch (e) {}
 
-    // 2. Intercept visibilitychange and blur event dispatching
+    // 2. Intercept visibilitychange and deprecated unload listeners
     const origAddEventListener = EventTarget.prototype.addEventListener;
     EventTarget.prototype.addEventListener = function(type, listener, options) {
-        if (type === 'visibilitychange') {
-            // Silently drop visibilitychange listeners that Naurok attaches
+        // Drop visibilitychange (anti-cheat) and unload (violates Chrome permissions-policy)
+        if (type === 'visibilitychange' || type === 'unload') {
             return;
         }
-        return origAddEventListener.call(this, type, listener, options);
+        try {
+            return origAddEventListener.call(this, type, listener, options);
+        } catch (err) {
+            // Suppress any browser permissions policy warnings
+        }
     };
 
     // 3. Intercept window.fetch to block /test/api/focus telemetry
