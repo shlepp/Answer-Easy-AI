@@ -52,25 +52,33 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
     if (request.type === 'REQUEST_SCREENSHOT_ANALYSIS') {
         const platform = request.platform || 'kahoot';
-        writeLog(`Screenshot requested for platform: ${platform}`);
 
-        chrome.tabs.captureVisibleTab(null, { format: 'jpeg', quality: 65 }, async (dataUrl) => {
-            if (chrome.runtime.lastError || !dataUrl) {
-                const msg = chrome.runtime.lastError?.message || 'Screenshot failed';
-                writeLog('Capture error: ' + msg);
-                sendResponse({ error: msg });
+        chrome.storage.local.get(['masterEnabled', 'extensionEnabled'], (d) => {
+            if (d.masterEnabled === false || d.extensionEnabled === false) {
+                sendResponse({ error: 'Extension is disabled (Master switch is OFF).' });
                 return;
             }
 
-            try {
-                writeLog('Screenshot acquired. Querying backend proxy...');
-                const result = await solveWithBackendProxy(dataUrl, platform);
-                writeLog(`AI answer: ${result.winningColor} | Steps: ${result.steps ? 'yes' : 'none'}`);
-                sendResponse(result);
-            } catch (err) {
-                writeLog(`Proxy error: ${err.message}`);
-                sendResponse({ error: err.message });
-            }
+            writeLog(`Screenshot requested for platform: ${platform}`);
+
+            chrome.tabs.captureVisibleTab(null, { format: 'jpeg', quality: 65 }, async (dataUrl) => {
+                if (chrome.runtime.lastError || !dataUrl) {
+                    const msg = chrome.runtime.lastError?.message || 'Screenshot failed';
+                    writeLog('Capture error: ' + msg);
+                    sendResponse({ error: msg });
+                    return;
+                }
+
+                try {
+                    writeLog('Screenshot acquired. Querying backend proxy...');
+                    const result = await solveWithBackendProxy(dataUrl, platform);
+                    writeLog(`AI answer: ${result.winningColor} | Steps: ${result.steps ? 'yes' : 'none'}`);
+                    sendResponse(result);
+                } catch (err) {
+                    writeLog(`Proxy error: ${err.message}`);
+                    sendResponse({ error: err.message });
+                }
+            });
         });
 
         return true; // async sendResponse
@@ -94,7 +102,7 @@ async function solveWithBackendProxy(base64Image, platform, retries = 1) {
         'serverUrl', 'sessionToken', 'model', 'useReasoning', 'reasoningEffort'
     ]);
 
-    const serverUrl = (config.serverUrl || 'http://localhost:3000').replace(/\/+$/, '');
+    const serverUrl = (config.serverUrl || 'https://answer-easy-ai.onrender.com').replace(/\/+$/, '');
     const sessionToken = config.sessionToken;
 
     if (!sessionToken) {
@@ -104,7 +112,7 @@ async function solveWithBackendProxy(base64Image, platform, retries = 1) {
     const payload = {
         platform,
         base64Image,
-        model: config.model || 'google/gemini-3-flash-preview',
+        model: config.model || 'google/gemini-2.5-flash',
         useReasoning: config.useReasoning !== false,
         reasoningEffort: config.reasoningEffort || 'medium'
     };

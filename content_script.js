@@ -44,10 +44,10 @@ function scanForGameBoard() {
             return;
         }
 
-        chrome.storage.local.get(['panicMode', 'platformKahoot'], (data) => {
+        chrome.storage.local.get(['panicMode', 'extensionEnabled', 'platformKahoot'], (data) => {
             if (chrome.runtime.lastError) return;
 
-            if (data.panicMode || data.platformKahoot === false) {
+            if (data.extensionEnabled === false || data.panicMode || data.platformKahoot === false) {
                 if (lastLogState !== "paused") {
                     sysLog("Scanning paused (panic mode or platform disabled).");
                     lastLogState = "paused";

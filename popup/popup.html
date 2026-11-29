@@ -55,6 +55,45 @@
             border-color: var(--danger);
         }
 
+        /* Master Switch Slider */
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 34px;
+            height: 18px;
+        }
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+        .slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background-color: #333;
+            transition: .2s;
+            border-radius: 18px;
+        }
+        .slider:before {
+            position: absolute;
+            content: "";
+            height: 12px;
+            width: 12px;
+            left: 3px;
+            bottom: 3px;
+            background-color: #fff;
+            transition: .2s;
+            border-radius: 50%;
+        }
+        input:checked + .slider {
+            background-color: var(--accent);
+        }
+        input:checked + .slider:before {
+            transform: translateX(16px);
+            background-color: #000;
+        }
+
         .container {
             padding: 12px;
             display: flex;
@@ -182,6 +221,11 @@
             color: var(--danger);
             border: 1px solid rgba(255, 51, 68, 0.3);
         }
+        .status-muted {
+            background: rgba(136, 136, 136, 0.15);
+            color: #888;
+            border: 1px solid #444;
+        }
 
         /* Action Buttons */
         #solveBtn {
@@ -274,8 +318,17 @@
 </head>
 <body>
     <div class="header">
-        <h3>AI Stealth v5.0</h3>
-        <button id="logoutBtn" class="logout-btn" style="display: none;">Log Out</button>
+        <div style="display: flex; align-items: center; gap: 8px;">
+            <h3>AI Stealth v5.0</h3>
+            <span id="masterStatusBadge" class="status-pill status-online">ON</span>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center;">
+            <label class="switch" title="Toggle entire extension ON/OFF to save tokens">
+                <input type="checkbox" id="masterPowerSwitch" checked>
+                <span class="slider"></span>
+            </label>
+            <button id="logoutBtn" class="logout-btn" style="display: none;">Log Out</button>
+        </div>
     </div>
 
     <div class="container">
@@ -296,7 +349,7 @@
             <div id="loginForm">
                 <div class="form-group">
                     <label>Proxy Server URL</label>
-                    <input type="text" id="serverUrl" placeholder="http://localhost:3000">
+                    <input type="text" id="serverUrl" value="https://answer-easy-ai.onrender.com" placeholder="https://answer-easy-ai.onrender.com">
                 </div>
                 <div class="form-group">
                     <label>Username</label>
@@ -358,7 +411,7 @@
             </div>
         </div>
 
-        <!-- Stealth Styles -->
+        <!-- Stealth Styles & Guidance -->
         <div class="card">
             <div class="card-title">Stealth Formatting</div>
             <div class="grid-2">
@@ -366,6 +419,14 @@
                 <label class="checkbox-label"><input type="checkbox" id="styleItalic"> Subtle Italic</label>
                 <label class="checkbox-label"><input type="checkbox" id="styleGhost"> Ghost Cursor</label>
                 <label class="checkbox-label"><input type="checkbox" id="showSteps" checked> Hover Steps</label>
+            </div>
+            <div style="margin-top: 8px; border-top: 1px solid #222; padding-top: 6px;">
+                <label class="checkbox-label" title="Safe clipboard copying for inputs & dropdowns">
+                    <input type="checkbox" id="autoCopyClipboard" checked> Copy Answers to Clipboard
+                </label>
+                <label class="checkbox-label" style="margin-top: 4px;" title="Experimental: programmatically fill fields (disabled by default for safety)">
+                    <input type="checkbox" id="autoFillInputs"> Auto-Fill Inputs & Selects
+                </label>
             </div>
             <div class="hint">💡 Steps only reveal when cursor hovers over answer for ≥ 5s.</div>
         </div>

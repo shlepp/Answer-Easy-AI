@@ -49,8 +49,8 @@ function scrubAllEvidence() {
         }
     });
 
-    // Remove any ghost steps spans across the document
-    document.querySelectorAll('.ai-steps-ghost').forEach(s => s.remove());
+    // Remove any ghost steps and hints across the document
+    document.querySelectorAll('.ai-steps-ghost, .ai-match-hint, .ai-fill-hint').forEach(s => s.remove());
 }
 
 /**

@@ -33,7 +33,8 @@ function reapplyCurrentAnswer() {
 
 document.addEventListener('keydown', (e) => {
     if (e.shiftKey && e.code === 'KeyA' && !isAnalyzingClasstime && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
-        chrome.storage.local.get(['panicMode', 'platformClasstime'], (data) => {
+        chrome.storage.local.get(['panicMode', 'extensionEnabled', 'platformClasstime'], (data) => {
+            if (data.extensionEnabled === false) return;
             if (data.panicMode) {
                 chrome.storage.local.set({ panicMode: false }, () => {
                     if (currentClasstimeAnswer) {

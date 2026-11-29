@@ -16,6 +16,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const vaultMsg         = document.getElementById('vaultMsg');
     const solveBtn         = document.getElementById('solveBtn');
     const panicBtn         = document.getElementById('panicBtn');
+    const masterPowerSwitch= document.getElementById('masterPowerSwitch');
+    const masterStatusBadge= document.getElementById('masterStatusBadge');
 
     const modelInput       = document.getElementById('modelInput');
     const useReasoning     = document.getElementById('useReasoning');
@@ -34,12 +36,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ── Load saved state ────────────────────────────────────────────────────
     chrome.storage.local.get([
-        'serverUrl', 'sessionToken', 'username', 'model', 'useReasoning', 'reasoningEffort',
+        'masterEnabled', 'serverUrl', 'sessionToken', 'username', 'model', 'useReasoning', 'reasoningEffort',
         'platformKahoot', 'platformNaurok', 'platformClasstime', 'platformCheckpoint',
         'styleBold', 'styleItalic', 'styleGhost', 'showSteps', 'panicMode', 'sysLogs'
     ], (data) => {
-        const sUrl = data.serverUrl || 'http://localhost:3000';
+        const sUrl = data.serverUrl || 'https://answer-easy-ai.onrender.com';
         serverUrlInput.value = sUrl;
+
+        const isMasterOn = data.masterEnabled !== false && data.extensionEnabled !== false;
+        masterPowerSwitch.checked = isMasterOn;
+        updateMasterUI(isMasterOn);
 
         modelInput.value = data.model || 'google/gemini-2.5-flash';
         useReasoning.checked = data.useReasoning !== false;
@@ -287,6 +293,35 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
             panicBtn.classList.remove('active');
             panicBtn.textContent = '🚨 Panic Mode (Ctrl+Shift+X or 3x Esc)';
+        }
+    }
+
+    // ── Master Power Switch (Full Extension Turn OFF / ON) ───────────────────
+    masterPowerSwitch.addEventListener('change', () => {
+        const isEnabled = masterPowerSwitch.checked;
+        chrome.storage.local.set({ masterEnabled: isEnabled, extensionEnabled: isEnabled }, () => {
+            updateMasterUI(isEnabled);
+            if (!isEnabled) {
+                chrome.action.setBadgeText({ text: 'OFF' });
+                chrome.action.setBadgeBackgroundColor({ color: '#ff3344' });
+                chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                    if (tabs[0]?.id) {
+                        chrome.tabs.sendMessage(tabs[0].id, { type: 'SCRUB_EVIDENCE' });
+                    }
+                });
+            } else {
+                chrome.action.setBadgeText({ text: '' });
+            }
+        });
+    });
+
+    function updateMasterUI(isEnabled) {
+        if (isEnabled) {
+            masterStatusBadge.textContent = 'ON';
+            masterStatusBadge.className = 'status-pill status-online';
+        } else {
+            masterStatusBadge.textContent = 'OFF';
+            masterStatusBadge.className = 'status-pill status-offline';
         }
     }
 

@@ -40,7 +40,8 @@ document.addEventListener('keydown', (e) => {
             return;
         }
 
-        chrome.storage.local.get(['panicMode', 'platformNaurok'], (data) => {
+        chrome.storage.local.get(['panicMode', 'extensionEnabled', 'platformNaurok'], (data) => {
+            if (data.extensionEnabled === false) return;
             if (data.panicMode) {
                 // If in panic mode, Shift+A turns off panic and re-shows
                 chrome.storage.local.set({ panicMode: false }, () => {
@@ -88,7 +89,8 @@ function scanForNaurokBoard() {
             return;
         }
 
-        chrome.storage.local.get(['panicMode', 'platformNaurok'], (data) => {
+        chrome.storage.local.get(['panicMode', 'extensionEnabled', 'platformNaurok'], (data) => {
+            if (data.extensionEnabled === false) return;
             if (chrome.runtime.lastError) return;
 
             if (data.panicMode || data.platformNaurok === false) {
