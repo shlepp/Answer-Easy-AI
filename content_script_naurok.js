@@ -1,23 +1,17 @@
-// ── Naurok Content Script ─────────────────────────────────────────────────────
+// ── Naurok Modern Content Script ──────────────────────────────────────────
 // Depends on: shared_utils.js (loaded first via manifest)
 
 const sysLog = createSysLog('Naurok');
 
 let isAnalyzing = false;
 let hasAnsweredCurrentQuestion = false;
-let lastLogState = "";
 let lastQuestionText = "";
-let scanInterval;
-let questionReadyTime = 0;
+let lastLogState = "";
+let scanInterval = null;
 
-// ── Session tracking for dashboard reporting ─────────────────────────────────
-let sessionCorrect = 0;
-let sessionWrong = 0;
-let sessionQuestions = 0;
-let sessionReported = false;
+sysLog("Naurok modern content script loaded at: " + window.location.href);
 
-sysLog("Content script injected at: " + window.location.href);
-
+// ── Scrub evidence listener ──────────────────────────────────────────────────
 try {
     chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         if (request.type === "SCRUB_EVIDENCE") {
@@ -27,138 +21,202 @@ try {
     });
 } catch (e) {}
 
-function scanForGameBoard() {
-    try {
-        if (!chrome.runtime?.id) {
-            clearInterval(scanInterval);
+// ── Manual trigger via Shift+A ───────────────────────────────────────────────
+document.addEventListener('keydown', (e) => {
+    if (e.shiftKey && e.code === 'KeyA' && !isAnalyzing) {
+        if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
             return;
         }
 
-        chrome.storage.local.get(['panicMode'], (data) => {
+        chrome.storage.local.get(['panicMode', 'platformNaurok'], (data) => {
+            if (data.panicMode || data.platformNaurok === false) return;
+
+            sysLog("Manual trigger (Shift+A) activated.");
+            hasAnsweredCurrentQuestion = false;
+            triggerNaurokAnalysis();
+        });
+    }
+});
+
+// ── Main Scanner ─────────────────────────────────────────────────────────────
+function scanForNaurokBoard() {
+    try {
+        if (!chrome.runtime?.id) {
+            if (scanInterval) clearInterval(scanInterval);
+            return;
+        }
+
+        chrome.storage.local.get(['panicMode', 'platformNaurok'], (data) => {
             if (chrome.runtime.lastError) return;
 
-            if (data.panicMode) {
-                if (lastLogState !== "panic") {
-                    sysLog("Panic mode active. Scanning paused.");
-                    lastLogState = "panic";
+            if (data.panicMode || data.platformNaurok === false) {
+                if (lastLogState !== "paused") {
+                    sysLog("Scanning paused (panic mode or platform disabled).");
+                    lastLogState = "paused";
                 }
                 return;
             }
 
             const url = window.location.href;
 
-            if (url.includes("/complete") || url.includes("/result")) {
+            // Result or completion screen
+            if (url.includes("/complete") || url.includes("/result") || document.querySelector('.tb-results, .test-result')) {
                 if (lastLogState !== "complete_screen") {
-                    sysLog("Test complete screen detected. Shutting down scanner.");
+                    sysLog("Test completed screen detected.");
                     lastLogState = "complete_screen";
-
-                    // Report result to dashboard
-                    if (!sessionReported && sessionQuestions > 0) {
-                        sessionReported = true;
-                        sysLog(`🏁 Naurok complete! Reporting: ${sessionCorrect}/${sessionQuestions}`);
-                        reportNaurokResult();
-                    }
                 }
                 return;
             }
 
-            const qElem = document.querySelector('.question-text, .question-content, [class*="question"] p, .test-play--question, .question, h1, h2, h3');
-            const currentQuestionText = qElem ? qElem.innerText.trim() : "";
+            // Detect current question in modern Naurok (React SPA or traditional)
+            const qElem = document.querySelector(
+                '.tb-question-text, .tb-question, section.tb-question, .question-view-item, .test-play--question, .question-text'
+            );
+            const currentQuestionText = qElem ? (qElem.innerText || qElem.textContent || '').trim() : '';
 
+            // Detect answers
+            const answerButtons = getAnswerElements();
+
+            // Detect question change
             if (currentQuestionText && currentQuestionText !== lastQuestionText && currentQuestionText.length > 2) {
-                sysLog("New question detected. Waiting 2.5s for animations to clear...");
-                hasAnsweredCurrentQuestion = false;
+                sysLog(`New question detected: "${currentQuestionText.substring(0, 35)}..."`);
                 lastQuestionText = currentQuestionText;
-                questionReadyTime = Date.now() + 2500;
+                hasAnsweredCurrentQuestion = false;
                 scrubAllEvidence();
             }
 
-            const allBlocks = Array.from(document.querySelectorAll('[class*="option"], [class*="answer"], .options > div')).filter(el => el.clientHeight > 40 && el.offsetParent !== null);
-            const answerBlocks = allBlocks.filter(block => !allBlocks.some(other => other !== block && block.contains(other)));
-
-            const isQuizVisible = currentQuestionText !== "" && answerBlocks.length >= 2;
-
-            let currentState = `Blocks: ${answerBlocks.length} | Solved: ${hasAnsweredCurrentQuestion}`;
-            if (currentState !== lastLogState) {
-                sysLog(`[SCAN] ${currentState}`);
-                lastLogState = currentState;
-            }
+            const isQuizVisible = currentQuestionText !== '' && answerButtons.length >= 2;
 
             if (isQuizVisible && !isAnalyzing && !hasAnsweredCurrentQuestion) {
-                if (Date.now() < questionReadyTime) return;
-
-                sysLog("🎯 Animations clear! Forcing screenshot...");
-                isAnalyzing = true;
-
-                chrome.runtime.sendMessage({ type: "REQUEST_SCREENSHOT_ANALYSIS", platform: "naurok" }, (response) => {
-                    isAnalyzing = false;
-                    if (chrome.runtime.lastError) {
-                        sysLog("Connection error: " + chrome.runtime.lastError.message);
-                        return;
+                // Short settle delay (800ms) for rendering animations
+                setTimeout(() => {
+                    if (!isAnalyzing && !hasAnsweredCurrentQuestion) {
+                        triggerNaurokAnalysis();
                     }
-
-                    chrome.storage.local.get(['panicMode'], (lateData) => {
-                        if (!lateData.panicMode && response && response.winningColor) {
-                            highlightByColor(response.winningColor, answerBlocks, response.steps);
-                            hasAnsweredCurrentQuestion = true;
-                        } else if (response && response.error) {
-                            sysLog("AI Error: " + response.error);
-                        }
-                    });
-                });
+                }, 800);
             }
         });
-    } catch (error) {
-        if (scanInterval) clearInterval(scanInterval);
+    } catch (err) {
+        // Safe fail
     }
 }
 
-function highlightByColor(colorStr, validBlocks, steps) {
-    let targetIndex = -1;
+// ── Find modern and legacy Naurok answer elements ────────────────────────────
+function getAnswerElements() {
+    // 1. Modern Naurok button options (React SPA .tb-answers > button.tb-answer)
+    let buttons = Array.from(document.querySelectorAll('button.tb-answer, .tb-answers button[type="button"]'));
 
-    // Naurok layout: Pink(RED)=0, Yellow=1, Blue=2, Green=3
-    if (colorStr === "RED") targetIndex = 0;
-    if (colorStr === "YELLOW") targetIndex = 1;
-    if (colorStr === "BLUE") targetIndex = 2;
-    if (colorStr === "GREEN") targetIndex = 3;
-
-    if (targetIndex === -1) {
-        sysLog("Failed to map color: " + colorStr);
-        return;
+    if (buttons.length >= 2) {
+        return buttons.filter(el => el.offsetParent !== null);
     }
 
-    if (validBlocks.length > targetIndex) {
-        const targetEl = validBlocks[targetIndex];
-        applyStealthStyles(targetEl, steps);
-        sysLog(`Formatted block ${targetIndex} for ${colorStr}.`);
-    } else {
-        sysLog(`FATAL: Could not find block ${targetIndex} in DOM. Blocks found: ${validBlocks.length}`);
-    }
+    // 2. Legacy / homework view options
+    const legacySelectors = [
+        '.test-option',
+        '.text-only-option',
+        '[data-option-id]',
+        '.options-list > div',
+        '.options-list > li',
+        '.options > div'
+    ];
+
+    let legacy = Array.from(document.querySelectorAll(legacySelectors.join(', ')));
+    let filtered = legacy.filter(el => el.clientHeight > 25 && el.offsetParent !== null);
+    return filtered.filter(block => !filtered.some(other => other !== block && block.contains(other)));
 }
 
-// ── Report game result to dashboard ──────────────────────────────────────────
-function reportNaurokResult() {
-    chrome.storage.local.get(['inputTokens', 'outputTokens', 'inCost', 'outCost'], (data) => {
-        const inC = data.inCost !== undefined ? data.inCost : 0.50;
-        const outC = data.outCost !== undefined ? data.outCost : 3.00;
-        const cost = ((data.inputTokens || 0) / 1_000_000 * inC) + ((data.outputTokens || 0) / 1_000_000 * outC);
+// ── Request AI Analysis ──────────────────────────────────────────────────────
+function triggerNaurokAnalysis() {
+    if (isAnalyzing) return;
+    isAnalyzing = true;
+    sysLog("Capturing screen for modern Naurok analysis...");
 
-        chrome.runtime.sendMessage({
-            type: 'REPORT_GAME_RESULT',
-            data: {
-                platform: 'naurok',
-                quizTitle: document.title || 'Naurok Test',
-                totalQuestions: sessionQuestions,
-                correctAnswers: sessionCorrect,
-                wrongAnswers: sessionWrong,
-                skipped: Math.max(0, sessionQuestions - sessionCorrect - sessionWrong),
-                solveMode: 'ai',
-                inputTokens: data.inputTokens || 0,
-                outputTokens: data.outputTokens || 0,
-                estimatedCost: cost
+    chrome.runtime.sendMessage({ type: "REQUEST_SCREENSHOT_ANALYSIS", platform: "naurok" }, (response) => {
+        isAnalyzing = false;
+
+        if (chrome.runtime.lastError) {
+            sysLog("Connection error: " + chrome.runtime.lastError.message);
+            return;
+        }
+
+        chrome.storage.local.get(['panicMode'], (data) => {
+            if (data.panicMode) return;
+
+            if (response && response.winningColor) {
+                sysLog(`AI response: ${response.winningColor}`);
+                applyNaurokFormatting(response.winningColor, response.steps);
+                hasAnsweredCurrentQuestion = true;
+            } else if (response && response.error) {
+                sysLog("AI Error: " + response.error);
             }
         });
     });
 }
 
-scanInterval = setInterval(scanForGameBoard, 1000);
+// ── Apply Stealth Styles to Answer Elements ──────────────────────────────────
+function applyNaurokFormatting(resultStr, steps) {
+    if (!resultStr) return;
+
+    const answerElements = getAnswerElements();
+    if (answerElements.length === 0) {
+        sysLog("No visible answer elements found in DOM.");
+        return;
+    }
+
+    // 1. Handle comma-separated option indices (e.g. "1" or "1,3" or "2, 4")
+    if (/^[\d,\s]+$/.test(resultStr)) {
+        const indices = resultStr.split(',')
+            .map(s => parseInt(s.trim(), 10))
+            .filter(n => !isNaN(n) && n >= 1 && n <= answerElements.length);
+
+        if (indices.length > 0) {
+            sysLog(`Highlighting Naurok option(s): ${indices.join(', ')}`);
+            indices.forEach(idx => {
+                const targetEl = answerElements[idx - 1];
+                if (targetEl) {
+                    applyStealthStyles(targetEl, steps);
+                }
+            });
+            return;
+        }
+    }
+
+    // 2. Handle matching questions (e.g. "1:2; 2:4")
+    if (/^(\s*\d+:\d+\s*;?)+$/.test(resultStr)) {
+        sysLog(`Detected matching format: ${resultStr}`);
+        const pairs = resultStr.split(';').map(s => s.trim()).filter(s => s.includes(':'));
+        pairs.forEach(pair => {
+            const [leftIdx, rightIdx] = pair.split(':').map(Number);
+            if (leftIdx && answerElements[leftIdx - 1]) {
+                applyStealthStyles(answerElements[leftIdx - 1], `-> Pair ${rightIdx}`);
+            }
+        });
+        return;
+    }
+
+    // 3. Fallback: Letter matching (A, B, C, D -> 1, 2, 3, 4)
+    const letterMap = { 'A': 1, 'B': 2, 'C': 3, 'D': 4, 'E': 5, 'А': 1, 'Б': 2, 'В': 3, 'Г': 4, 'Д': 5 };
+    const trimmed = resultStr.trim().toUpperCase();
+    if (letterMap[trimmed] && answerElements[letterMap[trimmed] - 1]) {
+        applyStealthStyles(answerElements[letterMap[trimmed] - 1], steps);
+        return;
+    }
+
+    // 4. Free text / fill-in-the-blank answer
+    sysLog("Handling as open text answer: " + resultStr);
+    try {
+        navigator.clipboard.writeText(resultStr);
+        sysLog("Copied text answer to clipboard.");
+    } catch (e) {}
+
+    const textInput = document.querySelector('input[type="text"], textarea, .tb-input');
+    if (textInput) {
+        textInput.value = resultStr;
+        textInput.dispatchEvent(new Event('input', { bubbles: true }));
+        textInput.dispatchEvent(new Event('change', { bubbles: true }));
+        applyStealthStyles(textInput, steps);
+    }
+}
+
+// ── Polling Loop ─────────────────────────────────────────────────────────────
+scanInterval = setInterval(scanForNaurokBoard, 1000);

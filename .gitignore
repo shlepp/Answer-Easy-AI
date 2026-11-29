@@ -4,5 +4,6 @@ node_modules/
 *.log
 .env
 *.zip
-results-dashboard/node_modules/
-results-dashboard/data/
+server/node_modules/
+server/data.json
+server/data.json.tmp

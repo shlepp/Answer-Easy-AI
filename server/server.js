@@ -1,0 +1,237 @@
+const express = require('express');
+const cors = require('cors');
+const rateLimit = require('express-rate-limit');
+const cryptoUtils = require('./crypto_utils');
+const db = require('./db');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const MASTER_SECRET = process.env.MASTER_SECRET || 'ai-stealth-master-vault-secret-2026';
+const REGISTRATION_LOCKED = process.env.ALLOW_REGISTRATION === 'false';
+
+// ── Middleware ───────────────────────────────────────────────────────────────
+app.use(cors());
+app.use(express.json({ limit: '20mb' })); // support base64 screenshot payloads
+
+// ── Rate Limiter ─────────────────────────────────────────────────────────────
+const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    message: { error: 'Too many auth requests, please try again later.' }
+});
+
+const aiLimiter = rateLimit({
+    windowMs: 1 * 60 * 1000,
+    max: 60,
+    message: { error: 'AI query rate limit exceeded.' }
+});
+
+// ── Auth Middleware ──────────────────────────────────────────────────────────
+function authenticate(req, res, next) {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({ error: 'Unauthorized: Missing or invalid token' });
+    }
+    const token = authHeader.split(' ')[1];
+    const user = db.getUserByToken(token);
+    if (!user) {
+        return res.status(401).json({ error: 'Unauthorized: Session expired or invalid' });
+    }
+    req.user = user;
+    req.token = token;
+    next();
+}
+
+// ── Headless root (No web page for bots/crawlers) ────────────────────────────
+app.get('/', (req, res) => {
+    res.json({ status: 'ok', service: 'stealth-proxy' });
+});
+
+// ── Auth: Register ───────────────────────────────────────────────────────────
+app.post('/api/auth/register', authLimiter, (req, res) => {
+    const { username, password } = req.body;
+
+    if (!username || !password || username.length < 3 || password.length < 6) {
+        return res.status(400).json({ error: 'Username must be >= 3 chars, password >= 6 chars.' });
+    }
+
+    // Owner protection: If REGISTRATION_LOCKED and at least 1 user exists, block new accounts
+    if (REGISTRATION_LOCKED || (db.userCount() >= 1 && process.env.ALLOW_PUBLIC_REGISTRATION !== 'true')) {
+        return res.status(403).json({ error: 'Registration is closed on this private server.' });
+    }
+
+    if (db.getUser(username)) {
+        return res.status(409).json({ error: 'Username already taken.' });
+    }
+
+    const passwordHash = cryptoUtils.hashPassword(password);
+    db.createUser(username, passwordHash);
+
+    const token = cryptoUtils.generateToken();
+    db.createSession(username, token);
+
+    res.json({ success: true, token, username, hasKey: false });
+});
+
+// ── Auth: Login ──────────────────────────────────────────────────────────────
+app.post('/api/auth/login', authLimiter, (req, res) => {
+    const { username, password } = req.body;
+    if (!username || !password) {
+        return res.status(400).json({ error: 'Username and password required.' });
+    }
+
+    const user = db.getUser(username);
+    if (!user || !cryptoUtils.verifyPassword(password, user.passwordHash)) {
+        return res.status(401).json({ error: 'Invalid username or password.' });
+    }
+
+    const token = cryptoUtils.generateToken();
+    db.createSession(username, token);
+
+    res.json({
+        success: true,
+        token,
+        username,
+        hasKey: Boolean(user.encryptedApiKey)
+    });
+});
+
+// ── Auth: Logout / Revoke Session ────────────────────────────────────────────
+app.post('/api/auth/logout', authenticate, (req, res) => {
+    db.revokeSession(req.token);
+    res.json({ success: true, message: 'Logged out successfully.' });
+});
+
+// ── User: Check Status ───────────────────────────────────────────────────────
+app.get('/api/user/status', authenticate, (req, res) => {
+    res.json({
+        username: req.user.username,
+        hasKey: Boolean(req.user.encryptedApiKey)
+    });
+});
+
+// ── User: Store / Update OpenRouter Key (Encrypted at rest) ──────────────────
+app.post('/api/user/key', authenticate, (req, res) => {
+    const { apiKey } = req.body;
+    if (!apiKey || !apiKey.startsWith('sk-or-')) {
+        return res.status(400).json({ error: 'Invalid OpenRouter API key format (expected sk-or-...).' });
+    }
+
+    const encrypted = cryptoUtils.encryptKey(apiKey.trim(), MASTER_SECRET);
+    db.setApiKey(req.user.username, encrypted);
+
+    res.json({ success: true, message: 'OpenRouter key encrypted and saved successfully.' });
+});
+
+// ── Prompts ──────────────────────────────────────────────────────────────────
+const PROMPTS = {
+    kahoot: "You are a Kahoot player. Look at this screenshot of a Kahoot game. Read the question and the four answers provided in the colored boxes (Red Triangle, Blue Diamond, Yellow Circle, Green Square). Determine the correct answer. Output ONLY the color of the correct answer box. Your response must be exactly one word: RED, BLUE, YELLOW, or GREEN.",
+    naurok: "You are taking a quiz on the Naurok platform. Look at the screenshot of the quiz question. 1. If it is a multiple-choice or single-choice question with options (labeled A, B, C, D or listed from top to bottom), identify the correct option(s). Output ONLY the 1-based index number(s) of the correct option(s) counting from first to last (e.g. '1' for the first option A, '2' for B, etc.). If multiple answers are correct, list them separated by commas (e.g. '1,3'). 2. If it is a matching question (matching pairs), output pairs like '1:2; 2:1'. 3. If it is a text-entry question, output ONLY the plain text answer.",
+    classtime: "Look at this screenshot of a quiz on Classtime. 1. If it's a multiple-choice question (radio buttons or checkboxes), identify the correct option(s). Output ONLY the index number(s) of the correct option(s), counting from top down (1 for first, 2 for second, etc.). If multiple answers are correct, list them separated by commas (e.g., '1,3'). 2. If it's a grid/matrix question (rows of statements with columns of options), output the correct column index for each row in the format 'RowIndex:ColumnIndex' separated by semicolons (e.g., '1:2; 2:1; 3:2'). Row 1 is the first statement row. Column 1 is the first choice column. 3. If it's a text-based question, provide the correct text answer in plain text. NO LaTeX, no markdown, no formatting."
+};
+
+const STEPS_SUFFIX = "\n\nAlso, on the very last line of your response, show the minimal working step(s) that lead to the answer (e.g. '2^2 = 2x2 = 4'). Use ONLY plain ASCII characters. Prefix that line exactly with: STEPS: ";
+
+function parseSteps(rawText) {
+    const idx = rawText.lastIndexOf('\nSTEPS:');
+    if (idx === -1) {
+        if (rawText.startsWith('STEPS:')) {
+            return { answer: '', steps: rawText.slice(6).trim() };
+        }
+        return { answer: rawText.trim(), steps: '' };
+    }
+    return {
+        answer: rawText.slice(0, idx).trim(),
+        steps: rawText.slice(idx + 7).trim()
+    };
+}
+
+// ── AI Vision Solve Proxy ────────────────────────────────────────────────────
+app.post('/api/ai/solve', authenticate, aiLimiter, async (req, res) => {
+    const { platform, base64Image, useReasoning, reasoningEffort, model } = req.body;
+
+    if (!base64Image) {
+        return res.status(400).json({ error: 'Missing base64Image payload.' });
+    }
+
+    const openRouterKey = cryptoUtils.decryptKey(req.user.encryptedApiKey, MASTER_SECRET);
+    if (!openRouterKey) {
+        return res.status(400).json({ error: 'No OpenRouter API key found. Please save your key in the extension.' });
+    }
+
+    const selectedPlatform = (platform || 'kahoot').toLowerCase();
+    const promptText = (PROMPTS[selectedPlatform] || PROMPTS.kahoot) + STEPS_SUFFIX;
+
+    const selectedModel = model || 'google/gemini-3-flash-preview';
+
+    const payload = {
+        model: selectedModel,
+        messages: [{
+            role: 'user',
+            content: [
+                { type: 'text', text: promptText },
+                { type: 'image_url', image_url: { url: base64Image } }
+            ]
+        }],
+        temperature: 0.0
+    };
+
+    if (useReasoning) {
+        payload.reasoning = {
+            effort: reasoningEffort || 'medium',
+            exclude: true
+        };
+    }
+
+    try {
+        const aiResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${openRouterKey}`,
+                'Content-Type': 'application/json',
+                'HTTP-Referer': 'https://stealth-proxy.internal'
+            },
+            body: JSON.stringify(payload)
+        });
+
+        if (!aiResponse.ok) {
+            const errData = await aiResponse.json().catch(() => ({}));
+            return res.status(aiResponse.status).json({
+                error: errData.error?.message || `OpenRouter returned HTTP ${aiResponse.status}`
+            });
+        }
+
+        const json = await aiResponse.json();
+        const rawContent = json.choices?.[0]?.message?.content?.trim() || '';
+        const { answer: answerPart, steps } = parseSteps(rawContent);
+        const result = answerPart || rawContent;
+
+        // Record usage
+        if (json.usage) {
+            db.recordUsage(json.usage.total_tokens);
+        }
+
+        // Platform-specific formatting
+        let formattedAnswer = result;
+        if (selectedPlatform === 'kahoot') {
+            const upper = result.toUpperCase();
+            if (upper.includes('RED')) formattedAnswer = 'RED';
+            else if (upper.includes('BLUE')) formattedAnswer = 'BLUE';
+            else if (upper.includes('YELLOW')) formattedAnswer = 'YELLOW';
+            else if (upper.includes('GREEN')) formattedAnswer = 'GREEN';
+        }
+
+        res.json({
+            winningColor: formattedAnswer,
+            steps: steps || ''
+        });
+
+    } catch (err) {
+        res.status(500).json({ error: 'AI Proxy failed: ' + err.message });
+    }
+});
+
+// ── Start Server ─────────────────────────────────────────────────────────────
+app.listen(PORT, () => {
+    console.log(`[Stealth AI Proxy] Listening on port ${PORT}`);
+});

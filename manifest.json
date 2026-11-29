@@ -1,13 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Multi-Platform AI Stealth",
-  "version": "4.9",
+  "version": "5.0",
   "permissions": [
     "tabs",
     "scripting",
-    "storage",
-    "webNavigation",
-    "contextMenus"
+    "storage"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -32,8 +30,22 @@
     },
     {
       "matches": [
-        "*://*.naurok.com.ua/test/*",
-        "*://*.naurok.ua/test/*"
+        "*://*.naurok.com.ua/*",
+        "*://*.naurok.ua/*",
+        "*://join.naurok.ua/*"
+      ],
+      "js": [
+        "naurok_anticheat.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "*://*.naurok.com.ua/*",
+        "*://*.naurok.ua/*",
+        "*://join.naurok.ua/*"
       ],
       "js": [
         "shared_utils.js",
@@ -58,18 +70,6 @@
       ],
       "run_at": "document_end",
       "all_frames": true
-    },
-    {
-      "matches": [
-        "<all_urls>"
-      ],
-      "js": [
-        "content_script_universal.js"
-      ],
-      "css": [
-        "styles/inject.css"
-      ],
-      "run_at": "document_idle"
     }
   ],
   "action": {
