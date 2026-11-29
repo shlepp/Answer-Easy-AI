@@ -24,6 +24,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const platKahoot       = document.getElementById('platKahoot');
     const platNaurok       = document.getElementById('platNaurok');
     const platClasstime    = document.getElementById('platClasstime');
+    const platCheckpoint   = document.getElementById('platCheckpoint');
 
     const styleBold        = document.getElementById('styleBold');
     const styleItalic      = document.getElementById('styleItalic');
@@ -34,7 +35,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // ── Load saved state ────────────────────────────────────────────────────
     chrome.storage.local.get([
         'serverUrl', 'sessionToken', 'username', 'model', 'useReasoning', 'reasoningEffort',
-        'platformKahoot', 'platformNaurok', 'platformClasstime',
+        'platformKahoot', 'platformNaurok', 'platformClasstime', 'platformCheckpoint',
         'styleBold', 'styleItalic', 'styleGhost', 'showSteps', 'panicMode', 'sysLogs'
     ], (data) => {
         const sUrl = data.serverUrl || 'http://localhost:3000';
@@ -47,6 +48,7 @@ document.addEventListener('DOMContentLoaded', () => {
         platKahoot.checked = data.platformKahoot !== false;
         platNaurok.checked = data.platformNaurok !== false;
         platClasstime.checked = data.platformClasstime !== false;
+        platCheckpoint.checked = data.platformCheckpoint !== false;
 
         styleBold.checked = data.styleBold !== false;
         styleItalic.checked = Boolean(data.styleItalic);
@@ -243,6 +245,7 @@ document.addEventListener('DOMContentLoaded', () => {
             platformKahoot: platKahoot.checked,
             platformNaurok: platNaurok.checked,
             platformClasstime: platClasstime.checked,
+            platformCheckpoint: platCheckpoint.checked,
             styleBold: styleBold.checked,
             styleItalic: styleItalic.checked,
             styleGhost: styleGhost.checked,
@@ -250,7 +253,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    [serverUrlInput, modelInput, useReasoning, reasoningEffort, platKahoot, platNaurok, platClasstime, styleBold, styleItalic, styleGhost, showSteps].forEach(el => {
+    [serverUrlInput, modelInput, useReasoning, reasoningEffort, platKahoot, platNaurok, platClasstime, platCheckpoint, styleBold, styleItalic, styleGhost, showSteps].forEach(el => {
         el.addEventListener('change', saveSettings);
         el.addEventListener('input', saveSettings);
     });

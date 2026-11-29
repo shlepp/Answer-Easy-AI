@@ -31,7 +31,9 @@
     margin-left: 4px !important;
 }
 
-/* Naurok anti-cheat alert suppression */
-.tb-focus.is-alert {
+/* Naurok and Checkpoint anti-cheat alert suppression */
+.tb-focus.is-alert,
+div[role="alert"].backdrop-blur-xl,
+div[role="alertdialog"].fixed.inset-0.z-50 {
     display: none !important;
 }

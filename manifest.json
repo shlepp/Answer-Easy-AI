@@ -70,6 +70,31 @@
       ],
       "run_at": "document_end",
       "all_frames": true
+    },
+    {
+      "matches": [
+        "*://checkpoint.itstep.org/*"
+      ],
+      "js": [
+        "checkpoint_anticheat.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "*://checkpoint.itstep.org/*"
+      ],
+      "js": [
+        "shared_utils.js",
+        "content_script_checkpoint.js"
+      ],
+      "css": [
+        "styles/inject.css"
+      ],
+      "run_at": "document_end",
+      "all_frames": true
     }
   ],
   "action": {
