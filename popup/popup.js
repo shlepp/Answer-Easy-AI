@@ -14,6 +14,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const openRouterKey    = document.getElementById('openRouterKey');
     const saveKeyBtn       = document.getElementById('saveKeyBtn');
     const vaultMsg         = document.getElementById('vaultMsg');
+    const solveBtn         = document.getElementById('solveBtn');
     const panicBtn         = document.getElementById('panicBtn');
 
     const modelInput       = document.getElementById('modelInput');
@@ -39,7 +40,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const sUrl = data.serverUrl || 'http://localhost:3000';
         serverUrlInput.value = sUrl;
 
-        modelInput.value = data.model || 'google/gemini-3-flash-preview';
+        modelInput.value = data.model || 'google/gemini-2.5-flash';
         useReasoning.checked = data.useReasoning !== false;
         reasoningEffort.value = data.reasoningEffort || 'medium';
 
@@ -79,7 +80,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 setLoggedOutUI();
             }
         } catch (e) {
-            // Server offline or unreachable
             connStatus.textContent = 'Server Offline';
             connStatus.className = 'status-pill status-offline';
         }
@@ -220,6 +220,19 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
+    // ── Quick Solve / Re-Highlight Button ───────────────────────────────────
+    solveBtn.addEventListener('click', () => {
+        // If panic was active, turn it off so highlight can be seen
+        chrome.storage.local.set({ panicMode: false }, () => {
+            updatePanicUI(false);
+            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                if (tabs[0]?.id) {
+                    chrome.tabs.sendMessage(tabs[0].id, { type: 'TRIGGER_SOLVE' });
+                }
+            });
+        });
+    });
+
     // ── Settings Auto-Save ──────────────────────────────────────────────────
     function saveSettings() {
         chrome.storage.local.set({
@@ -248,11 +261,15 @@ document.addEventListener('DOMContentLoaded', () => {
             const nextMode = !data.panicMode;
             chrome.storage.local.set({ panicMode: nextMode }, () => {
                 updatePanicUI(nextMode);
-                if (nextMode) {
-                    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-                        if (tabs[0]) chrome.tabs.sendMessage(tabs[0].id, { type: 'SCRUB_EVIDENCE' });
-                    });
-                }
+                chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                    if (tabs[0]?.id) {
+                        if (nextMode) {
+                            chrome.tabs.sendMessage(tabs[0].id, { type: 'SCRUB_EVIDENCE' });
+                        } else {
+                            chrome.tabs.sendMessage(tabs[0].id, { type: 'RESTORE_HIGHLIGHTS' });
+                        }
+                    }
+                });
             });
         });
     });
@@ -260,10 +277,10 @@ document.addEventListener('DOMContentLoaded', () => {
     function updatePanicUI(isPanic) {
         if (isPanic) {
             panicBtn.classList.add('active');
-            panicBtn.textContent = '🚨 PANIC ACTIVE - UI SCRUBBED';
+            panicBtn.textContent = '🚨 PANIC ACTIVE (CLICK OR ESC×3 TO RESTORE)';
         } else {
             panicBtn.classList.remove('active');
-            panicBtn.textContent = '🚨 Panic Mode (Ctrl+Shift+X)';
+            panicBtn.textContent = '🚨 Panic Mode (Ctrl+Shift+X or 3x Esc)';
         }
     }
 

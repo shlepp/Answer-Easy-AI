@@ -4,6 +4,7 @@
 const sysLog = createSysLog('Classtime');
 
 let isAnalyzingClasstime = false;
+let currentClasstimeAnswer = null;
 
 sysLog("Classtime content script injected at: " + window.location.href);
 
@@ -12,38 +13,71 @@ try {
         if (request.type === "SCRUB_EVIDENCE") {
             sysLog("Scrubbing UI evidence.");
             scrubAllEvidence();
+        } else if (request.type === "RESTORE_HIGHLIGHTS") {
+            reapplyCurrentAnswer();
+        } else if (request.type === "TRIGGER_SOLVE") {
+            if (currentClasstimeAnswer) {
+                applyClasstimeFormatting(currentClasstimeAnswer.answer, currentClasstimeAnswer.steps);
+            } else {
+                triggerClasstimeSolve();
+            }
         }
     });
 } catch (e) {}
 
+function reapplyCurrentAnswer() {
+    if (currentClasstimeAnswer) {
+        applyClasstimeFormatting(currentClasstimeAnswer.answer, currentClasstimeAnswer.steps);
+    }
+}
+
 document.addEventListener('keydown', (e) => {
     if (e.shiftKey && e.code === 'KeyA' && !isAnalyzingClasstime && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
-
         chrome.storage.local.get(['panicMode', 'platformClasstime'], (data) => {
-            if (chrome.runtime.lastError || data.panicMode || data.platformClasstime === false) return;
+            if (data.panicMode) {
+                chrome.storage.local.set({ panicMode: false }, () => {
+                    if (currentClasstimeAnswer) {
+                        reapplyCurrentAnswer();
+                    } else {
+                        triggerClasstimeSolve();
+                    }
+                });
+                return;
+            }
 
-            sysLog("Shift+A detected. Forcing screenshot visual analysis...");
-            isAnalyzingClasstime = true;
-            scrubAllEvidence();
-
-            chrome.runtime.sendMessage({ type: "REQUEST_SCREENSHOT_ANALYSIS", platform: "classtime" }, (response) => {
-                isAnalyzingClasstime = false;
-
-                if (chrome.runtime.lastError || !response) {
-                    sysLog("Connection error or empty response.");
-                    return;
-                }
-
-                if (response.winningColor) {
-                    sysLog(`AI option: ${response.winningColor}`);
-                    applyClasstimeFormatting(response.winningColor, response.steps);
-                } else if (response.error) {
-                    sysLog("AI Error: " + response.error);
-                }
-            });
+            if (data.platformClasstime === false) return;
+            triggerClasstimeSolve();
         });
     }
 });
+
+function triggerClasstimeSolve() {
+    if (isAnalyzingClasstime) return;
+    sysLog("Shift+A / Solve detected. Forcing screenshot visual analysis...");
+    isAnalyzingClasstime = true;
+    scrubAllEvidence();
+
+    chrome.runtime.sendMessage({ type: "REQUEST_SCREENSHOT_ANALYSIS", platform: "classtime" }, (response) => {
+        isAnalyzingClasstime = false;
+
+        if (chrome.runtime.lastError || !response) {
+            sysLog("Connection error or empty response.");
+            return;
+        }
+
+        chrome.storage.local.get(['panicMode'], (lateData) => {
+            if (response.winningColor) {
+                currentClasstimeAnswer = { answer: response.winningColor, steps: response.steps || '' };
+                sysLog(`AI option: ${response.winningColor}`);
+                if (!lateData.panicMode) {
+                    applyClasstimeFormatting(response.winningColor, response.steps);
+                }
+            } else if (response.error) {
+                sysLog("AI Error: " + response.error);
+            }
+        });
+    });
+}
 
 function applyClasstimeFormatting(result, steps) {
     if (!result) return;

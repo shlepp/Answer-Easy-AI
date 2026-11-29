@@ -20,7 +20,7 @@ function createSysLog(prefix) {
  * Removes all AI-injected stealth classes and inline styles from the page.
  */
 function scrubAllEvidence() {
-    document.querySelectorAll('.ai-stealth, .ai-stealth-ghost, .ai-stealth-bold, .ai-stealth-italic').forEach(el => {
+    document.querySelectorAll('.ai-stealth, .ai-stealth-ghost, .ai-stealth-bold, .ai-stealth-italic, [title]').forEach(el => {
         el.classList.remove(
             'ai-stealth',
             'ai-stealth-bold',
@@ -28,7 +28,18 @@ function scrubAllEvidence() {
             'ai-stealth-ghost'
         );
         el.style.removeProperty('cursor');
-        el.removeAttribute('title');
+
+        // Remove steps title if injected
+        const titleVal = el.getAttribute('title') || '';
+        if (titleVal.startsWith('[Steps]')) {
+            el.removeAttribute('title');
+        }
+
+        // Cancel any pending hover timer
+        if (el._hoverTimer) {
+            clearTimeout(el._hoverTimer);
+            el._hoverTimer = null;
+        }
 
         if (el._aiStepsOver) {
             el.removeEventListener('mouseenter', el._aiStepsOver);
@@ -38,7 +49,7 @@ function scrubAllEvidence() {
         }
     });
 
-    // Remove any ghost steps spans
+    // Remove any ghost steps spans across the document
     document.querySelectorAll('.ai-steps-ghost').forEach(s => s.remove());
 }
 
@@ -76,16 +87,22 @@ window.addEventListener('keydown', (e) => {
 }, true); // useCapture = true ensures it runs before any website listeners
 
 function _triggerPanicDirectly() {
-    // Synchronously scrub DOM immediately
-    scrubAllEvidence();
+    if (!chrome.runtime?.id) return;
 
-    if (chrome.runtime?.id) {
-        chrome.storage.local.get(['panicMode'], (data) => {
-            const nextMode = !data.panicMode;
-            chrome.storage.local.set({ panicMode: nextMode });
+    chrome.storage.local.get(['panicMode'], (data) => {
+        const nextMode = !data.panicMode;
+        chrome.storage.local.set({ panicMode: nextMode }, () => {
+            if (nextMode) {
+                // Instantly scrub DOM
+                scrubAllEvidence();
+            } else {
+                // Un-panic: reapply highlights if answer is cached
+                if (typeof reapplyCurrentAnswer === 'function') {
+                    reapplyCurrentAnswer();
+                }
+            }
         });
-        chrome.runtime.sendMessage({ type: 'TOGGLE_PANIC_FROM_PAGE' });
-    }
+    });
 }
 
 /**
@@ -125,31 +142,39 @@ function applyStealthStyles(targetEl, steps) {
 
 /**
  * Displays AI steps ONLY if the cursor hovers continuously for >= 5 seconds.
+ * Strictly verifies panicMode before revealing steps.
  */
 function _injectStepsWithHoverDelay(el, steps) {
     if (!steps || !el) return;
 
-    let hoverTimer = null;
-
     el._aiStepsOver = () => {
-        if (hoverTimer) clearTimeout(hoverTimer);
-        hoverTimer = setTimeout(() => {
-            el.setAttribute('title', `[Steps] ${steps}`);
-            if (!el.querySelector('.ai-steps-ghost')) {
-                const span = document.createElement('span');
-                span.className = 'ai-steps-ghost';
-                span.textContent = ` (${steps})`;
-                el.appendChild(span);
-            }
+        if (el._hoverTimer) clearTimeout(el._hoverTimer);
+
+        el._hoverTimer = setTimeout(() => {
+            chrome.storage.local.get(['panicMode', 'showSteps'], (data) => {
+                // NEVER reveal steps if panic mode is active or steps disabled
+                if (data.panicMode || data.showSteps === false) return;
+
+                el.setAttribute('title', `[Steps] ${steps}`);
+                if (!el.querySelector('.ai-steps-ghost')) {
+                    const span = document.createElement('span');
+                    span.className = 'ai-steps-ghost';
+                    span.textContent = ` (${steps})`;
+                    el.appendChild(span);
+                }
+            });
         }, 5000); // exactly 5 seconds
     };
 
     el._aiStepsOut = () => {
-        if (hoverTimer) {
-            clearTimeout(hoverTimer);
-            hoverTimer = null;
+        if (el._hoverTimer) {
+            clearTimeout(el._hoverTimer);
+            el._hoverTimer = null;
         }
-        el.removeAttribute('title');
+        const curTitle = el.getAttribute('title') || '';
+        if (curTitle.startsWith('[Steps]')) {
+            el.removeAttribute('title');
+        }
         el.querySelectorAll('.ai-steps-ghost').forEach(s => s.remove());
     };
 

@@ -7,6 +7,7 @@ let isAnalyzing = false;
 let hasAnsweredCurrentQuestion = false;
 let lastLogState = "";
 let scanInterval = null;
+let currentKahootAnswer = null;
 
 sysLog("Kahoot content script injected at: " + window.location.href);
 
@@ -15,9 +16,26 @@ try {
         if (request.type === "SCRUB_EVIDENCE") {
             sysLog("Scrubbing UI evidence.");
             scrubAllEvidence();
+        } else if (request.type === "RESTORE_HIGHLIGHTS") {
+            if (currentKahootAnswer) {
+                highlightByColor(currentKahootAnswer.color, currentKahootAnswer.steps);
+            }
+        } else if (request.type === "TRIGGER_SOLVE") {
+            if (currentKahootAnswer) {
+                highlightByColor(currentKahootAnswer.color, currentKahootAnswer.steps);
+            } else {
+                hasAnsweredCurrentQuestion = false;
+                triggerKahootAnalysis();
+            }
         }
     });
 } catch (e) {}
+
+function reapplyCurrentAnswer() {
+    if (currentKahootAnswer) {
+        highlightByColor(currentKahootAnswer.color, currentKahootAnswer.steps);
+    }
+}
 
 function scanForGameBoard() {
     try {
@@ -54,6 +72,7 @@ function scanForGameBoard() {
             if (!isGameBlock && answerBlocks.length < 2 && hasAnsweredCurrentQuestion) {
                 sysLog("Board cleared. Resetting question lock.");
                 hasAnsweredCurrentQuestion = false;
+                currentKahootAnswer = null;
                 scrubAllEvidence();
             }
 
@@ -69,30 +88,38 @@ function scanForGameBoard() {
                     return;
                 }
 
-                sysLog("🎯 Live Kahoot board detected! Capturing screenshot...");
-                isAnalyzing = true;
-
-                chrome.runtime.sendMessage({ type: "REQUEST_SCREENSHOT_ANALYSIS", platform: "kahoot" }, (response) => {
-                    isAnalyzing = false;
-                    if (chrome.runtime.lastError) {
-                        sysLog("Connection error: " + chrome.runtime.lastError.message);
-                        return;
-                    }
-
-                    chrome.storage.local.get(['panicMode'], (lateData) => {
-                        if (!lateData.panicMode && response && response.winningColor) {
-                            highlightByColor(response.winningColor, response.steps);
-                            hasAnsweredCurrentQuestion = true;
-                        } else if (response && response.error) {
-                            sysLog("AI Error: " + response.error);
-                        }
-                    });
-                });
+                triggerKahootAnalysis();
             }
         });
     } catch (error) {
         if (scanInterval) clearInterval(scanInterval);
     }
+}
+
+function triggerKahootAnalysis() {
+    if (isAnalyzing) return;
+    sysLog("🎯 Live Kahoot board detected! Capturing screenshot...");
+    isAnalyzing = true;
+
+    chrome.runtime.sendMessage({ type: "REQUEST_SCREENSHOT_ANALYSIS", platform: "kahoot" }, (response) => {
+        isAnalyzing = false;
+        if (chrome.runtime.lastError) {
+            sysLog("Connection error: " + chrome.runtime.lastError.message);
+            return;
+        }
+
+        chrome.storage.local.get(['panicMode'], (lateData) => {
+            if (response && response.winningColor) {
+                currentKahootAnswer = { color: response.winningColor, steps: response.steps || '' };
+                if (!lateData.panicMode) {
+                    highlightByColor(response.winningColor, response.steps);
+                    hasAnsweredCurrentQuestion = true;
+                }
+            } else if (response && response.error) {
+                sysLog("AI Error: " + response.error);
+            }
+        });
+    });
 }
 
 function highlightByColor(colorStr, steps) {

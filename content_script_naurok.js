@@ -8,15 +8,27 @@ let hasAnsweredCurrentQuestion = false;
 let lastQuestionText = "";
 let lastLogState = "";
 let scanInterval = null;
+let currentAnswerData = null;
 
 sysLog("Naurok modern content script loaded at: " + window.location.href);
 
-// ── Scrub evidence listener ──────────────────────────────────────────────────
+// ── Message listener from popup and background ──────────────────────────────
 try {
     chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         if (request.type === "SCRUB_EVIDENCE") {
             sysLog("Scrubbing UI evidence.");
             scrubAllEvidence();
+        } else if (request.type === "RESTORE_HIGHLIGHTS") {
+            sysLog("Restoring cached answer highlights.");
+            reapplyCurrentAnswer();
+        } else if (request.type === "TRIGGER_SOLVE") {
+            sysLog("Manual solve triggered from popup.");
+            if (currentAnswerData && currentAnswerData.questionText === getCurrentQuestionText()) {
+                reapplyCurrentAnswer();
+            } else {
+                hasAnsweredCurrentQuestion = false;
+                triggerNaurokAnalysis();
+            }
         }
     });
 } catch (e) {}
@@ -29,14 +41,44 @@ document.addEventListener('keydown', (e) => {
         }
 
         chrome.storage.local.get(['panicMode', 'platformNaurok'], (data) => {
-            if (data.panicMode || data.platformNaurok === false) return;
+            if (data.panicMode) {
+                // If in panic mode, Shift+A turns off panic and re-shows
+                chrome.storage.local.set({ panicMode: false }, () => {
+                    if (currentAnswerData && currentAnswerData.questionText === getCurrentQuestionText()) {
+                        reapplyCurrentAnswer();
+                    } else {
+                        hasAnsweredCurrentQuestion = false;
+                        triggerNaurokAnalysis();
+                    }
+                });
+                return;
+            }
+
+            if (data.platformNaurok === false) return;
 
             sysLog("Manual trigger (Shift+A) activated.");
-            hasAnsweredCurrentQuestion = false;
-            triggerNaurokAnalysis();
+            if (currentAnswerData && currentAnswerData.questionText === getCurrentQuestionText()) {
+                reapplyCurrentAnswer();
+            } else {
+                hasAnsweredCurrentQuestion = false;
+                triggerNaurokAnalysis();
+            }
         });
     }
 });
+
+function getCurrentQuestionText() {
+    const qElem = document.querySelector(
+        '.tb-question-text, .tb-question, section.tb-question, .question-view-item, .test-play--question, .question-text'
+    );
+    return qElem ? (qElem.innerText || qElem.textContent || '').trim() : '';
+}
+
+function reapplyCurrentAnswer() {
+    if (currentAnswerData && currentAnswerData.answer) {
+        applyNaurokFormatting(currentAnswerData.answer, currentAnswerData.steps);
+    }
+}
 
 // ── Main Scanner ─────────────────────────────────────────────────────────────
 function scanForNaurokBoard() {
@@ -68,13 +110,7 @@ function scanForNaurokBoard() {
                 return;
             }
 
-            // Detect current question in modern Naurok (React SPA or traditional)
-            const qElem = document.querySelector(
-                '.tb-question-text, .tb-question, section.tb-question, .question-view-item, .test-play--question, .question-text'
-            );
-            const currentQuestionText = qElem ? (qElem.innerText || qElem.textContent || '').trim() : '';
-
-            // Detect answers
+            const currentQuestionText = getCurrentQuestionText();
             const answerButtons = getAnswerElements();
 
             // Detect question change
@@ -82,13 +118,13 @@ function scanForNaurokBoard() {
                 sysLog(`New question detected: "${currentQuestionText.substring(0, 35)}..."`);
                 lastQuestionText = currentQuestionText;
                 hasAnsweredCurrentQuestion = false;
+                currentAnswerData = null;
                 scrubAllEvidence();
             }
 
             const isQuizVisible = currentQuestionText !== '' && answerButtons.length >= 2;
 
             if (isQuizVisible && !isAnalyzing && !hasAnsweredCurrentQuestion) {
-                // Short settle delay (800ms) for rendering animations
                 setTimeout(() => {
                     if (!isAnalyzing && !hasAnsweredCurrentQuestion) {
                         triggerNaurokAnalysis();
@@ -103,14 +139,12 @@ function scanForNaurokBoard() {
 
 // ── Find modern and legacy Naurok answer elements ────────────────────────────
 function getAnswerElements() {
-    // 1. Modern Naurok button options (React SPA .tb-answers > button.tb-answer)
     let buttons = Array.from(document.querySelectorAll('button.tb-answer, .tb-answers button[type="button"]'));
 
     if (buttons.length >= 2) {
         return buttons.filter(el => el.offsetParent !== null);
     }
 
-    // 2. Legacy / homework view options
     const legacySelectors = [
         '.test-option',
         '.text-only-option',
@@ -140,12 +174,18 @@ function triggerNaurokAnalysis() {
         }
 
         chrome.storage.local.get(['panicMode'], (data) => {
-            if (data.panicMode) return;
-
             if (response && response.winningColor) {
                 sysLog(`AI response: ${response.winningColor}`);
-                applyNaurokFormatting(response.winningColor, response.steps);
-                hasAnsweredCurrentQuestion = true;
+                currentAnswerData = {
+                    answer: response.winningColor,
+                    steps: response.steps || '',
+                    questionText: getCurrentQuestionText()
+                };
+
+                if (!data.panicMode) {
+                    applyNaurokFormatting(response.winningColor, response.steps);
+                    hasAnsweredCurrentQuestion = true;
+                }
             } else if (response && response.error) {
                 sysLog("AI Error: " + response.error);
             }
