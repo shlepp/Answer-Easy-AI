@@ -9,6 +9,7 @@ let lastQuestionText = "";
 let lastLogState = "";
 let scanInterval = null;
 let currentAnswerData = null;
+let errorCooldownUntil = 0;
 
 sysLog("IT Step Checkpoint content script loaded at: " + window.location.href);
 
@@ -103,6 +104,7 @@ function scanForCheckpointTest() {
 
             const url = window.location.href;
             if (!url.includes('/student/attempt/')) return;
+            if (Date.now() < errorCooldownUntil) return;
 
             const currentQuestionText = getCurrentQuestionText();
             const optionLabels = getOptionElements();
@@ -177,6 +179,7 @@ function triggerCheckpointAnalysis() {
                 }
             } else if (response && response.error) {
                 sysLog("AI Error: " + response.error);
+                errorCooldownUntil = Date.now() + 6000;
             }
         });
     });

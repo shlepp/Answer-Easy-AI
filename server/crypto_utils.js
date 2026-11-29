@@ -52,9 +52,38 @@ function decryptKey(cipherText, masterSecret) {
     }
 }
 
-// ── Session Token Generator ──────────────────────────────────────────────────
-function generateToken() {
-    return crypto.randomBytes(32).toString('hex');
+// ── Stateless Signed Token (Resilient across container restarts) ─────────────
+function createSignedToken(username, encryptedApiKey, masterSecret) {
+    const payload = Buffer.from(JSON.stringify({
+        u: username,
+        k: encryptedApiKey || '',
+        t: Date.now()
+    })).toString('base64url');
+
+    const hmac = crypto.createHmac('sha256', getSecretKey(masterSecret));
+    const sig = hmac.update(payload).digest('base64url');
+    return `${payload}.${sig}`;
+}
+
+function verifySignedToken(token, masterSecret) {
+    if (!token || !token.includes('.')) return null;
+    try {
+        const [payload, sig] = token.split('.');
+        const hmac = crypto.createHmac('sha256', getSecretKey(masterSecret));
+        const expectedSig = hmac.update(payload).digest('base64url');
+
+        if (sig.length !== expectedSig.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
+            return null;
+        }
+
+        const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+        return {
+            username: data.u,
+            encryptedApiKey: data.k
+        };
+    } catch (e) {
+        return null;
+    }
 }
 
 module.exports = {
@@ -62,5 +91,6 @@ module.exports = {
     verifyPassword,
     encryptKey,
     decryptKey,
-    generateToken
+    createSignedToken,
+    verifySignedToken
 };

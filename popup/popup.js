@@ -213,6 +213,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 const res = await resp.json();
                 if (!resp.ok) throw new Error(res.error || 'Failed to save key');
 
+                if (res.token) {
+                    chrome.storage.local.set({ sessionToken: res.token });
+                }
                 openRouterKey.value = '';
                 connStatus.textContent = 'Connected (Key Saved ✓)';
                 showMsg(vaultMsg, 'Key encrypted & saved to your server vault ✓', 'success');

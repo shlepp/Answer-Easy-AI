@@ -33,13 +33,27 @@ function authenticate(req, res, next) {
         return res.status(401).json({ error: 'Unauthorized: Missing or invalid token' });
     }
     const token = authHeader.split(' ')[1];
-    const user = db.getUserByToken(token);
-    if (!user) {
-        return res.status(401).json({ error: 'Unauthorized: Session expired or invalid' });
+
+    // 1. Try stateless cryptographic token verification (survives any server redeploy!)
+    const verified = cryptoUtils.verifySignedToken(token, MASTER_SECRET);
+    if (verified) {
+        req.user = {
+            username: verified.username,
+            encryptedApiKey: verified.encryptedApiKey || db.getUser(verified.username)?.encryptedApiKey || ''
+        };
+        req.token = token;
+        return next();
     }
-    req.user = user;
-    req.token = token;
-    next();
+
+    // 2. Fallback to database session store
+    const user = db.getUserByToken(token);
+    if (user) {
+        req.user = user;
+        req.token = token;
+        return next();
+    }
+
+    return res.status(401).json({ error: 'Unauthorized: Session expired or invalid' });
 }
 
 // ── Headless root (No web page for bots/crawlers) ────────────────────────────
@@ -67,7 +81,7 @@ app.post('/api/auth/register', authLimiter, (req, res) => {
     const passwordHash = cryptoUtils.hashPassword(password);
     db.createUser(username, passwordHash);
 
-    const token = cryptoUtils.generateToken();
+    const token = cryptoUtils.createSignedToken(username, '', MASTER_SECRET);
     db.createSession(username, token);
 
     res.json({ success: true, token, username, hasKey: false });
@@ -85,7 +99,7 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
         return res.status(401).json({ error: 'Invalid username or password.' });
     }
 
-    const token = cryptoUtils.generateToken();
+    const token = cryptoUtils.createSignedToken(username, user.encryptedApiKey || '', MASTER_SECRET);
     db.createSession(username, token);
 
     res.json({
@@ -120,7 +134,10 @@ app.post('/api/user/key', authenticate, (req, res) => {
     const encrypted = cryptoUtils.encryptKey(apiKey.trim(), MASTER_SECRET);
     db.setApiKey(req.user.username, encrypted);
 
-    res.json({ success: true, message: 'OpenRouter key encrypted and saved successfully.' });
+    // Issue updated signed token containing encrypted key
+    const newToken = cryptoUtils.createSignedToken(req.user.username, encrypted, MASTER_SECRET);
+
+    res.json({ success: true, token: newToken, message: 'OpenRouter key encrypted and saved successfully.' });
 });
 
 // ── Prompts ──────────────────────────────────────────────────────────────────
