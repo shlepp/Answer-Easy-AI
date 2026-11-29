@@ -1,29 +1,28 @@
 /* Base tracker for Panic Mode */
 .ai-stealth {}
 
-/* Subtle Stealth Formatting */
+/* Subtle Stealth Formatting - Strictly ZERO Layout Shifts */
 .ai-stealth-bold, .ai-stealth-bold * {
-    font-weight: 800 !important;
+    font-weight: 700 !important;
 }
 
 .ai-stealth-italic, .ai-stealth-italic * {
     font-style: italic !important;
 }
 
-/* Ghost Cursor - Invisible indicator */
+/* Ghost Cursor - Absolutely NO padding, margin, or position shifts */
 .ai-stealth-ghost {
-    padding-left: 1px !important;
     cursor: default !important;
 }
 
 .ai-stealth-ghost:hover {
-    box-shadow: inset 0 0 1px rgba(0, 255, 0, 0.25) !important;
+    cursor: default !important;
 }
 
-/* Ghost Steps text (revealed only after 5s hover) */
+/* Ghost Steps text (revealed only after 5s continuous hover) */
 .ai-steps-ghost {
     font-size: 8px !important;
-    opacity: 0.15 !important;
+    opacity: 0.18 !important;
     user-select: none !important;
     pointer-events: none !important;
     color: inherit !important;

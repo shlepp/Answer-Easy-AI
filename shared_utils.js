@@ -43,17 +43,62 @@ function scrubAllEvidence() {
 }
 
 /**
+ * In-Page Direct Panic Listener
+ * Captures Ctrl+Shift+X across English, Ukrainian, and Cyrillic keyboard layouts,
+ * plus emergency 3x Escape keypress.
+ */
+let _escPressCount = 0;
+let _escResetTimer = null;
+
+window.addEventListener('keydown', (e) => {
+    // 1. Triple-tap Escape emergency trigger
+    if (e.key === 'Escape') {
+        _escPressCount++;
+        if (_escResetTimer) clearTimeout(_escResetTimer);
+        _escResetTimer = setTimeout(() => { _escPressCount = 0; }, 800);
+        if (_escPressCount >= 3) {
+            _triggerPanicDirectly();
+            _escPressCount = 0;
+            return;
+        }
+    }
+
+    // 2. Ctrl+Shift+X or Cmd+Shift+X (handles both key 'x', 'X', and Ukrainian 'ч', 'Ч')
+    const isModifier = e.ctrlKey || e.metaKey;
+    const isShift = e.shiftKey;
+    const isX = e.code === 'KeyX' || e.key === 'x' || e.key === 'X' || e.key === 'ч' || e.key === 'Ч';
+
+    if (isModifier && isShift && isX) {
+        e.preventDefault();
+        e.stopPropagation();
+        _triggerPanicDirectly();
+    }
+}, true); // useCapture = true ensures it runs before any website listeners
+
+function _triggerPanicDirectly() {
+    // Synchronously scrub DOM immediately
+    scrubAllEvidence();
+
+    if (chrome.runtime?.id) {
+        chrome.storage.local.get(['panicMode'], (data) => {
+            const nextMode = !data.panicMode;
+            chrome.storage.local.set({ panicMode: nextMode });
+        });
+        chrome.runtime.sendMessage({ type: 'TOGGLE_PANIC_FROM_PAGE' });
+    }
+}
+
+/**
  * Applies the stealth formatting to a target DOM element.
- * Only keeps: subtle bold, italic, and ghost cursor.
- * Steps are toggleable and only appear after hovering for at least 5 seconds.
+ * Zero layout shifts: strictly no padding, margin, or dimension changes.
  */
 function applyStealthStyles(targetEl, steps) {
     if (!targetEl) return;
 
     chrome.storage.local.get(
-        ['styleBold', 'styleItalic', 'styleGhost', 'showSteps', 'cursorStyle'],
+        ['styleBold', 'styleItalic', 'styleGhost', 'showSteps', 'cursorStyle', 'panicMode'],
         (data) => {
-            if (chrome.runtime.lastError) return;
+            if (chrome.runtime.lastError || data.panicMode) return;
 
             // Apply selected stealth styles
             if (data.styleBold !== false) {
