@@ -32,13 +32,46 @@ document.addEventListener('DOMContentLoaded', () => {
     const styleItalic      = document.getElementById('styleItalic');
     const styleGhost       = document.getElementById('styleGhost');
     const showSteps        = document.getElementById('showSteps');
+    const autoCopyClipboard= document.getElementById('autoCopyClipboard');
+    const autoFillInputs   = document.getElementById('autoFillInputs');
     const logArea          = document.getElementById('logArea');
+
+    // Tabs & Debug View Elements
+    const tabControl       = document.getElementById('tabControl');
+    const tabDebug         = document.getElementById('tabDebug');
+    const controlView      = document.getElementById('controlView');
+    const debugView        = document.getElementById('debugView');
+    const refreshCreditsBtn= document.getElementById('refreshCreditsBtn');
+    const creditsLeft      = document.getElementById('creditsLeft');
+    const creditsUsed      = document.getElementById('creditsUsed');
+    const creditsTotal     = document.getElementById('creditsTotal');
+    const creditsError     = document.getElementById('creditsError');
+    const debugMeta        = document.getElementById('debugMeta');
+    const debugAnswer      = document.getElementById('debugAnswer');
+    const debugRaw         = document.getElementById('debugRaw');
+    const clearLogsBtn     = document.getElementById('clearLogsBtn');
+
+    // ── Tab Navigation ──────────────────────────────────────────────────────
+    tabControl.addEventListener('click', () => {
+        tabControl.classList.add('active');
+        tabDebug.classList.remove('active');
+        controlView.style.display = 'flex';
+        debugView.style.display = 'none';
+    });
+
+    tabDebug.addEventListener('click', () => {
+        tabDebug.classList.add('active');
+        tabControl.classList.remove('active');
+        controlView.style.display = 'none';
+        debugView.style.display = 'flex';
+        fetchOpenRouterCredits();
+    });
 
     // ── Load saved state ────────────────────────────────────────────────────
     chrome.storage.local.get([
-        'masterEnabled', 'serverUrl', 'sessionToken', 'username', 'model', 'useReasoning', 'reasoningEffort',
+        'masterEnabled', 'extensionEnabled', 'serverUrl', 'sessionToken', 'username', 'model', 'useReasoning', 'reasoningEffort',
         'platformKahoot', 'platformNaurok', 'platformClasstime', 'platformCheckpoint',
-        'styleBold', 'styleItalic', 'styleGhost', 'showSteps', 'panicMode', 'sysLogs'
+        'styleBold', 'styleItalic', 'styleGhost', 'showSteps', 'autoCopyClipboard', 'autoFillInputs', 'panicMode', 'sysLogs', 'lastAiDebug'
     ], (data) => {
         const sUrl = data.serverUrl || 'https://answer-easy-ai.onrender.com';
         serverUrlInput.value = sUrl;
@@ -60,11 +93,16 @@ document.addEventListener('DOMContentLoaded', () => {
         styleItalic.checked = Boolean(data.styleItalic);
         styleGhost.checked = Boolean(data.styleGhost);
         showSteps.checked = data.showSteps !== false;
+        autoCopyClipboard.checked = data.autoCopyClipboard !== false;
+        autoFillInputs.checked = Boolean(data.autoFillInputs);
 
         updatePanicUI(Boolean(data.panicMode));
 
         if (data.sysLogs && logArea) {
             logArea.value = data.sysLogs.join('\n');
+        }
+        if (data.lastAiDebug) {
+            renderDebugOutput(data.lastAiDebug);
         }
 
         // Check active session
@@ -258,11 +296,13 @@ document.addEventListener('DOMContentLoaded', () => {
             styleBold: styleBold.checked,
             styleItalic: styleItalic.checked,
             styleGhost: styleGhost.checked,
-            showSteps: showSteps.checked
+            showSteps: showSteps.checked,
+            autoCopyClipboard: autoCopyClipboard.checked,
+            autoFillInputs: autoFillInputs.checked
         });
     }
 
-    [serverUrlInput, modelInput, useReasoning, reasoningEffort, platKahoot, platNaurok, platClasstime, platCheckpoint, styleBold, styleItalic, styleGhost, showSteps].forEach(el => {
+    [serverUrlInput, modelInput, useReasoning, reasoningEffort, platKahoot, platNaurok, platClasstime, platCheckpoint, styleBold, styleItalic, styleGhost, showSteps, autoCopyClipboard, autoFillInputs].forEach(el => {
         el.addEventListener('change', saveSettings);
         el.addEventListener('input', saveSettings);
     });
@@ -330,4 +370,61 @@ document.addEventListener('DOMContentLoaded', () => {
         el.className = `status-msg ${type}`;
         el.style.display = 'block';
     }
+
+    // ── Debug Output Renderer ───────────────────────────────────────────────
+    function renderDebugOutput(d) {
+        if (!d) return;
+        const speed = d.latencyMs ? `${(d.latencyMs / 1000).toFixed(2)}s` : '--';
+        debugMeta.textContent = `${d.platform || '?'} • ${speed} • ${d.time || ''}`;
+        debugAnswer.textContent = d.status === 'error' ? `ERROR: ${d.raw}` : (d.answer || '(empty)');
+        debugAnswer.style.color = d.status === 'error' ? '#ff6677' : 'var(--accent)';
+        debugRaw.textContent = d.raw || '--';
+    }
+
+    // ── OpenRouter Credits Fetcher ($ Left & Used) ──────────────────────────
+    async function fetchOpenRouterCredits() {
+        creditsError.style.display = 'none';
+        chrome.storage.local.get(['serverUrl', 'sessionToken'], async (d) => {
+            if (!d.sessionToken) {
+                creditsLeft.textContent = '--';
+                creditsUsed.textContent = '--';
+                creditsTotal.textContent = '--';
+                return;
+            }
+            const url = (d.serverUrl || 'https://answer-easy-ai.onrender.com').replace(/\/+$/, '');
+            try {
+                const resp = await fetch(`${url}/api/user/credits`, {
+                    headers: { 'Authorization': `Bearer ${d.sessionToken}` }
+                });
+                const json = await resp.json();
+                if (!resp.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+
+                creditsLeft.textContent = `$${Number(json.remaining || 0).toFixed(3)}`;
+                creditsUsed.textContent = `$${Number(json.totalUsage || 0).toFixed(3)}`;
+                creditsTotal.textContent = `$${Number(json.totalCredits || 0).toFixed(2)}`;
+            } catch (err) {
+                creditsError.textContent = `Balance error: ${err.message}`;
+                creditsError.style.display = 'block';
+            }
+        });
+    }
+
+    refreshCreditsBtn.addEventListener('click', fetchOpenRouterCredits);
+
+    clearLogsBtn.addEventListener('click', () => {
+        chrome.storage.local.set({ sysLogs: [] }, () => {
+            logArea.value = '';
+        });
+    });
+
+    // ── Real-Time Live Updates (Fixes frozen logs!) ─────────────────────────
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local') return;
+        if (changes.sysLogs && logArea) {
+            logArea.value = (changes.sysLogs.newValue || []).join('\n');
+        }
+        if (changes.lastAiDebug) {
+            renderDebugOutput(changes.lastAiDebug.newValue);
+        }
+    });
 });

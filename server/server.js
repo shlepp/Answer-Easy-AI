@@ -140,12 +140,39 @@ app.post('/api/user/key', authenticate, (req, res) => {
     res.json({ success: true, token: newToken, message: 'OpenRouter key encrypted and saved successfully.' });
 });
 
+// ── User: Fetch OpenRouter Credits ($ left / used) ───────────────────────────
+app.get('/api/user/credits', authenticate, async (req, res) => {
+    const openRouterKey = cryptoUtils.decryptKey(req.user.encryptedApiKey, MASTER_SECRET);
+    if (!openRouterKey) {
+        return res.status(400).json({ error: 'No OpenRouter key saved.' });
+    }
+
+    try {
+        const resp = await fetch('https://openrouter.ai/api/v1/credits', {
+            headers: { 'Authorization': `Bearer ${openRouterKey}` }
+        });
+        if (!resp.ok) {
+            return res.status(resp.status).json({ error: `OpenRouter HTTP ${resp.status}` });
+        }
+        const json = await resp.json();
+        const total = json.data?.total_credits || 0;
+        const used = json.data?.total_usage || 0;
+        res.json({
+            totalCredits: total,
+            totalUsage: used,
+            remaining: Math.max(0, total - used)
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 // ── Prompts ──────────────────────────────────────────────────────────────────
 const PROMPTS = {
     kahoot: "You are a Kahoot player. Look at this screenshot of a Kahoot game. Read the question and the four answers provided in the colored boxes (Red Triangle, Blue Diamond, Yellow Circle, Green Square). Determine the correct answer. Output ONLY the color of the correct answer box. Your response must be exactly one word: RED, BLUE, YELLOW, or GREEN.",
     naurok: "You are taking a quiz on the Naurok platform. Look at the screenshot of the quiz question. 1. If it is a multiple-choice or single-choice question with options (labeled A, B, C, D or listed from top to bottom), identify the correct option(s). Output ONLY the 1-based index number(s) of the correct option(s) counting from first to last (e.g. '1' for the first option A, '2' for B, etc.). If multiple answers are correct, list them separated by commas (e.g. '1,3'). 2. If it is a matching question (matching pairs), output pairs like '1:2; 2:1'. 3. If it is a text-entry question, output ONLY the plain text answer.",
     classtime: "Look at this screenshot of a quiz on Classtime. 1. If it's a multiple-choice question (radio buttons or checkboxes), identify the correct option(s). Output ONLY the index number(s) of the correct option(s), counting from top down (1 for first, 2 for second, etc.). If multiple answers are correct, list them separated by commas (e.g., '1,3'). 2. If it's a grid/matrix question (rows of statements with columns of options), output the correct column index for each row in the format 'RowIndex:ColumnIndex' separated by semicolons (e.g., '1:2; 2:1; 3:2'). Row 1 is the first statement row. Column 1 is the first choice column. 3. If it's a text-based question, provide the correct text answer in plain text. NO LaTeX, no markdown, no formatting.",
-    checkpoint: "You are a student taking a quiz on the IT Step Checkpoint platform. Look at the screenshot of the quiz question. 1. If it is a multiple-choice or single-choice question with options listed from top to bottom, output ONLY the 1-based index number(s) of the correct option(s) (e.g. '1' for first, '2' for second; or '1,3' if multiple). 2. If it is a matching question with numbered statements and lettered choices (A, B, C, D, E), output pairs like '1:A; 2:C; 3:B; 4:D'. 3. If it is a fill-in-the-blank or math question, output ONLY the plain text/numerical answer."
+    checkpoint: "You are a student taking a quiz on the IT Step Checkpoint platform. Look at the screenshot and any extracted text context below. 1. If it is a multiple-choice or single-choice question with options listed from top to bottom, output ONLY the 1-based index number(s) of the correct option(s) (e.g. '1' for first, '2' for second; or '1,3' if multiple). 2. If it is a matching question with numbered statements (1, 2, 3...) and lettered choices (A, B, C, D, E), output pairs like '1:A; 2:C; 3:B; 4:D'. 3. If it is a fill-in-the-blank question (either text input boxes OR inline dropdown menus inside a paragraph): output the exact text/choice for each blank in order from first to last, separated by semicolons (e.g. 'GPS; топографічні; координатної сітки' or '17:55'). Choose exact option text when dropdown options are provided in context."
 };
 
 const STEPS_SUFFIX = "\n\nAlso, on the very last line of your response, show the minimal working step(s) that lead to the answer (e.g. '2^2 = 2x2 = 4'). Use ONLY plain ASCII characters. Prefix that line exactly with: STEPS: ";
@@ -166,7 +193,7 @@ function parseSteps(rawText) {
 
 // ── AI Vision Solve Proxy ────────────────────────────────────────────────────
 app.post('/api/ai/solve', authenticate, aiLimiter, async (req, res) => {
-    const { platform, base64Image, useReasoning, reasoningEffort, model } = req.body;
+    const { platform, base64Image, pageContext, useReasoning, reasoningEffort, model } = req.body;
 
     if (!base64Image) {
         return res.status(400).json({ error: 'Missing base64Image payload.' });
@@ -178,9 +205,13 @@ app.post('/api/ai/solve', authenticate, aiLimiter, async (req, res) => {
     }
 
     const selectedPlatform = (platform || 'kahoot').toLowerCase();
-    const promptText = (PROMPTS[selectedPlatform] || PROMPTS.kahoot) + STEPS_SUFFIX;
+    let promptText = (PROMPTS[selectedPlatform] || PROMPTS.kahoot) + STEPS_SUFFIX;
 
-    const selectedModel = model || 'google/gemini-3-flash-preview';
+    if (pageContext && typeof pageContext === 'string' && pageContext.trim()) {
+        promptText += `\n\n--- EXTRACTED PAGE TEXT & DROPDOWN OPTIONS (Use this if anything is cut off or hidden inside closed dropdowns) ---\n${pageContext.trim()}`;
+    }
+
+    const selectedModel = model || 'google/gemini-2.5-flash';
 
     const payload = {
         model: selectedModel,
@@ -201,6 +232,7 @@ app.post('/api/ai/solve', authenticate, aiLimiter, async (req, res) => {
         };
     }
 
+    const startTime = Date.now();
     try {
         const aiResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
             method: 'POST',
@@ -212,10 +244,13 @@ app.post('/api/ai/solve', authenticate, aiLimiter, async (req, res) => {
             body: JSON.stringify(payload)
         });
 
+        const latencyMs = Date.now() - startTime;
+
         if (!aiResponse.ok) {
             const errData = await aiResponse.json().catch(() => ({}));
             return res.status(aiResponse.status).json({
-                error: errData.error?.message || `OpenRouter returned HTTP ${aiResponse.status}`
+                error: errData.error?.message || `OpenRouter returned HTTP ${aiResponse.status}`,
+                latencyMs
             });
         }
 
@@ -241,11 +276,14 @@ app.post('/api/ai/solve', authenticate, aiLimiter, async (req, res) => {
 
         res.json({
             winningColor: formattedAnswer,
-            steps: steps || ''
+            steps: steps || '',
+            rawResponse: rawContent,
+            latencyMs,
+            model: selectedModel
         });
 
     } catch (err) {
-        res.status(500).json({ error: 'AI Proxy failed: ' + err.message });
+        res.status(500).json({ error: 'AI Proxy failed: ' + err.message, latencyMs: Date.now() - startTime });
     }
 });
 

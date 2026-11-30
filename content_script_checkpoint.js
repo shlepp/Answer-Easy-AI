@@ -113,9 +113,9 @@ function scanForCheckpointTest() {
             const currentQuestionText = getCurrentQuestionText();
             const optionLabels = getOptionElements();
             const selects = getMatchingSelects();
-            const fillInput = getFillInput();
+            const fillInputs = getFillInputs();
 
-            const hasInteractiveElements = optionLabels.length >= 2 || selects.length > 0 || fillInput !== null;
+            const hasInteractiveElements = optionLabels.length >= 2 || selects.length > 0 || fillInputs.length > 0;
 
             // Detect question change
             if (currentQuestionText && currentQuestionText !== lastQuestionText && currentQuestionText.length > 2) {
@@ -148,17 +148,56 @@ function getMatchingSelects() {
     return Array.from(document.querySelectorAll('main section ul.space-y-2 select, main.attempt-guard select'));
 }
 
-function getFillInput() {
-    return document.querySelector('p.whitespace-pre-line input, main.attempt-guard section input.w-32, main input[inputmode="decimal"]');
+function getFillInputs() {
+    const inputs = Array.from(document.querySelectorAll(
+        'main.attempt-guard section input:not([type="radio"]):not([type="checkbox"]), p.whitespace-pre-line input, main input[inputmode="decimal"]'
+    ));
+    return [...new Set(inputs)].filter(el => el.offsetParent !== null);
+}
+
+// ── DOM Context Extractor (Handles tall tasks & closed <select> dropdowns) ──
+function extractCheckpointContext() {
+    try {
+        const card = document.querySelector('main.attempt-guard section div.rounded-2xl, main section');
+        if (!card) return '';
+
+        let parts = [];
+        // Get full question & options text
+        const text = (card.innerText || card.textContent || '').trim();
+        if (text) parts.push(text.slice(0, 2500));
+
+        // Extract all <select> dropdown options so AI can see inside closed dropdowns!
+        const selects = getMatchingSelects();
+        if (selects.length > 0) {
+            selects.forEach((sel, idx) => {
+                const opts = Array.from(sel.options)
+                    .map(o => o.textContent.replace(/\s*·$/, '').trim())
+                    .filter(t => t && t !== '—' && t !== '...');
+                if (opts.length > 0) {
+                    parts.push(`Dropdown ${idx + 1} options: [${opts.join(' | ')}]`);
+                }
+            });
+        }
+
+        return parts.join('\n');
+    } catch (e) {
+        return '';
+    }
 }
 
 // ── Request AI Analysis ──────────────────────────────────────────────────────
 function triggerCheckpointAnalysis() {
     if (isAnalyzing) return;
     isAnalyzing = true;
-    sysLog("Capturing screen for IT Step Checkpoint analysis...");
+    sysLog("Capturing screen + DOM context for IT Step Checkpoint...");
 
-    chrome.runtime.sendMessage({ type: "REQUEST_SCREENSHOT_ANALYSIS", platform: "checkpoint" }, (response) => {
+    const pageContext = extractCheckpointContext();
+
+    chrome.runtime.sendMessage({
+        type: "REQUEST_SCREENSHOT_ANALYSIS",
+        platform: "checkpoint",
+        pageContext
+    }, (response) => {
         isAnalyzing = false;
 
         if (chrome.runtime.lastError) {
@@ -218,14 +257,15 @@ function setReactSelectValue(selectEl, val) {
 function applyCheckpointFormatting(resultStr, steps) {
     if (!resultStr) return;
 
-    chrome.storage.local.get(['autoFillInputs'], (cfg) => {
+    chrome.storage.local.get(['autoFillInputs', 'autoCopyClipboard'], (cfg) => {
         const shouldAutoFill = Boolean(cfg.autoFillInputs);
+        const shouldAutoCopy = cfg.autoCopyClipboard !== false;
 
         const optionLabels = getOptionElements();
         const selects = getMatchingSelects();
-        const fillInput = getFillInput();
+        const fillInputs = getFillInputs();
 
-        // Clean previous hints
+        // Clean previous hints & restored attributes
         document.querySelectorAll('.ai-match-hint, .ai-fill-hint').forEach(el => el.remove());
 
         // 1. Single / Multiple choice by index (e.g., "1" or "1,3")
@@ -246,9 +286,10 @@ function applyCheckpointFormatting(resultStr, steps) {
             }
         }
 
-        // 2. Matching questions (e.g., "1:B; 2:A; 3:D; 4:C" or "1:2; 2:1")
-        if (selects.length > 0 && resultStr.includes(':')) {
-            sysLog(`Applying matching guidance: ${resultStr}`);
+        // 2. Matching questions (e.g., "1:B; 2:A; 3:D; 4:C") — strictly rowIdx:Letter
+        const isMatchingFormat = selects.length > 0 && /^(\s*\d+\s*:\s*[A-Za-zА-Яа-я]\s*;?)+$/.test(resultStr.trim());
+        if (isMatchingFormat) {
+            sysLog(`Applying stealth matching guidance: ${resultStr}`);
             const pairs = resultStr.split(';').map(s => s.trim()).filter(s => s.includes(':'));
             pairs.forEach(pair => {
                 const [rowRaw, valRaw] = pair.split(':').map(s => s.trim().toUpperCase());
@@ -258,17 +299,14 @@ function applyCheckpointFormatting(resultStr, steps) {
                     if (sel) {
                         const rowLi = sel.closest('li') || sel.parentElement;
 
-                        // Add subtle ghost hint badge next to the select
-                        const hint = document.createElement('span');
-                        hint.className = 'ai-match-hint';
-                        hint.style.cssText = 'font-weight: 700; opacity: 0.6; margin-left: 8px; font-size: 12px; pointer-events: none;';
-                        hint.textContent = `[→ ${valRaw}]`;
-                        sel.parentElement.appendChild(hint);
+                        const opt = Array.from(sel.options).find(o => o.value.toUpperCase() === valRaw || o.text.replace(/\s*·$/, '').trim().toUpperCase() === valRaw);
+                        if (opt) {
+                            if (!opt.hasAttribute('data-ai-orig')) {
+                                opt.setAttribute('data-ai-orig', opt.textContent);
+                            }
+                            opt.textContent = `${opt.getAttribute('data-ai-orig')} ·`;
 
-                        // If user enabled auto-fill in popup, use React native setter
-                        if (shouldAutoFill) {
-                            const opt = Array.from(sel.options).find(o => o.value.toUpperCase() === valRaw || o.text.toUpperCase() === valRaw);
-                            if (opt) {
+                            if (shouldAutoFill) {
                                 setReactSelectValue(sel, opt.value);
                             }
                         }
@@ -280,31 +318,77 @@ function applyCheckpointFormatting(resultStr, steps) {
             return;
         }
 
-        // 3. Fill-in-the-blank input
-        if (fillInput) {
-            sysLog("Guidance for fill-in-the-blank: " + resultStr);
+        // 2b. Inline fill-in-the-blank dropdowns (e.g., "17:55" or "GPS; топографічні; ...")
+        if (selects.length > 0) {
+            let answers = resultStr.split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
+            answers = answers.map(a => a.replace(/^\d+\s*[:.)\-]\s*/, '').trim());
+            sysLog(`Applying inline dropdown guidance (${selects.length} selects): ${answers.join(' | ')}`);
 
-            // Always copy to clipboard for safe manual pasting (Ctrl+V)
-            try {
-                navigator.clipboard.writeText(resultStr);
-                sysLog("Copied answer to clipboard: " + resultStr);
-            } catch (e) {}
+            selects.forEach((sel, i) => {
+                const targetText = (answers[i] || answers[0] || resultStr).toLowerCase();
+                const opts = Array.from(sel.options);
 
-            // Add subtle ghost hint badge next to input
-            const hint = document.createElement('span');
-            hint.className = 'ai-fill-hint';
-            hint.style.cssText = 'font-size: 11px; opacity: 0.55; margin-left: 6px; font-weight: 600; pointer-events: none;';
-            hint.textContent = `(${resultStr})`;
-            if (fillInput.parentElement) {
-                fillInput.parentElement.appendChild(hint);
+                // Match exact first, then partial substring
+                let opt = opts.find(o => o.textContent.replace(/\s*·$/, '').trim().toLowerCase() === targetText);
+                if (!opt) {
+                    opt = opts.find(o => {
+                        const t = o.textContent.replace(/\s*·$/, '').trim().toLowerCase();
+                        return t && (t.includes(targetText) || targetText.includes(t));
+                    });
+                }
+
+                if (opt) {
+                    if (!opt.hasAttribute('data-ai-orig')) {
+                        opt.setAttribute('data-ai-orig', opt.textContent);
+                    }
+                    opt.textContent = `${opt.getAttribute('data-ai-orig')} ·`;
+
+                    if (shouldAutoFill) {
+                        setReactSelectValue(sel, opt.value);
+                    }
+                }
+
+                applyStealthStyles(sel, steps);
+            });
+            return;
+        }
+
+        // 3. Fill-in-the-blank inputs (supports 1 or multiple boxes!)
+        if (fillInputs.length > 0) {
+            // Parse answers separated by semicolon or newline
+            let answers = resultStr.split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
+            // Strip any "1:" or "1)" prefixes if AI added numbering
+            answers = answers.map(a => a.replace(/^\d+\s*[:.)\-]\s*/, '').trim());
+
+            sysLog(`Guidance for ${fillInputs.length} input(s): ${answers.join(' | ')}`);
+
+            // Copy first answer immediately using reliable clipboard helper
+            if (shouldAutoCopy && answers[0]) {
+                copyToClipboardStealth(answers[0]);
             }
 
-            // If user explicitly enabled auto-fill, use React native setter
-            if (shouldAutoFill) {
-                setReactInputValue(fillInput, resultStr);
-            }
+            fillInputs.forEach((inp, i) => {
+                const val = answers[i] || answers[0] || resultStr;
 
-            applyStealthStyles(fillInput, steps);
+                // Subtle placeholder inside the box (disappears when typing, invisible to passersby)
+                if (!inp.hasAttribute('data-ai-orig-placeholder')) {
+                    inp.setAttribute('data-ai-orig-placeholder', inp.getAttribute('placeholder') || '');
+                }
+                inp.setAttribute('placeholder', val);
+
+                // Clicking or focusing this specific box copies ITS exact answer to clipboard
+                if (shouldAutoCopy && !inp._aiCopyBound) {
+                    inp._aiCopyBound = true;
+                    inp.addEventListener('pointerdown', () => copyToClipboardStealth(val));
+                    inp.addEventListener('focus', () => copyToClipboardStealth(val));
+                }
+
+                if (shouldAutoFill) {
+                    setReactInputValue(inp, val);
+                }
+
+                applyStealthStyles(inp, steps);
+            });
             return;
         }
 

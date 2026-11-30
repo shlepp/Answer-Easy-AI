@@ -51,6 +51,82 @@ function scrubAllEvidence() {
 
     // Remove any ghost steps and hints across the document
     document.querySelectorAll('.ai-steps-ghost, .ai-match-hint, .ai-fill-hint').forEach(s => s.remove());
+
+    // Restore any modified select <option> labels and input placeholders
+    document.querySelectorAll('option[data-ai-orig]').forEach(opt => {
+        opt.textContent = opt.getAttribute('data-ai-orig');
+        opt.removeAttribute('data-ai-orig');
+    });
+    document.querySelectorAll('input[data-ai-orig-placeholder]').forEach(inp => {
+        inp.setAttribute('placeholder', inp.getAttribute('data-ai-orig-placeholder'));
+        inp.removeAttribute('data-ai-orig-placeholder');
+    });
+}
+
+// ── Reliable Clipboard Helper ─────────────────────────────────────────────────
+let _pendingClipboardText = null;
+let _pendingCopyAttached = false;
+
+function _fallbackExecCopy(text) {
+    try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        return ok;
+    } catch (e) {
+        return false;
+    }
+}
+
+function _attachGestureCopy() {
+    if (_pendingCopyAttached) return;
+    _pendingCopyAttached = true;
+
+    const handler = () => {
+        if (_pendingClipboardText !== null) {
+            const txt = _pendingClipboardText;
+            _pendingClipboardText = null;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(txt).catch(() => _fallbackExecCopy(txt));
+            } else {
+                _fallbackExecCopy(txt);
+            }
+        }
+        document.removeEventListener('pointerdown', handler, true);
+        document.removeEventListener('keydown', handler, true);
+        _pendingCopyAttached = false;
+    };
+
+    document.addEventListener('pointerdown', handler, true);
+    document.addEventListener('keydown', handler, true);
+}
+
+/**
+ * Copies text to clipboard reliably, falling back to execCommand and next-gesture copy
+ * if the document is currently unfocused.
+ */
+function copyToClipboardStealth(text) {
+    if (!text) return;
+
+    const tryFallbackOrQueue = () => {
+        if (!_fallbackExecCopy(text)) {
+            _pendingClipboardText = text;
+            _attachGestureCopy();
+        }
+    };
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {
+            tryFallbackOrQueue();
+        });
+    } else {
+        tryFallbackOrQueue();
+    }
 }
 
 /**

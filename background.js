@@ -1,23 +1,22 @@
 // ── Multi-Platform AI Stealth Background Service Worker ────────────────────
 
-// Safe buffered logging
 let logQueue = [];
 let logFlushTimer = null;
 
 function writeLog(msg) {
     const entry = `[${new Date().toLocaleTimeString()}] ${msg}`;
     logQueue.unshift(entry);
-    if (logQueue.length > 50) logQueue.length = 50;
+    if (logQueue.length > 80) logQueue.length = 80;
 
     if (!logFlushTimer) {
         logFlushTimer = setTimeout(() => {
             logFlushTimer = null;
             chrome.storage.local.get(['sysLogs'], (data) => {
-                const logs = [...logQueue, ...(data.sysLogs || [])].slice(0, 100);
+                const logs = [...logQueue, ...(data.sysLogs || [])].slice(0, 150);
                 logQueue = [];
                 chrome.storage.local.set({ sysLogs: logs });
             });
-        }, 500);
+        }, 80); // Fast 80ms flush for real-time live logs
     }
 }
 
@@ -39,7 +38,7 @@ chrome.commands.onCommand.addListener((command) => {
 // ── Broadcast to active tab ──────────────────────────────────────────────────
 function broadcastToActiveTab(msg) {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs[0]) chrome.tabs.sendMessage(tabs[0].id, msg);
+        if (tabs[0]?.id) chrome.tabs.sendMessage(tabs[0].id, msg).catch(() => {});
     });
 }
 
@@ -52,6 +51,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
     if (request.type === 'REQUEST_SCREENSHOT_ANALYSIS') {
         const platform = request.platform || 'kahoot';
+        const pageContext = request.pageContext || '';
 
         chrome.storage.local.get(['masterEnabled', 'extensionEnabled'], (d) => {
             if (d.masterEnabled === false || d.extensionEnabled === false) {
@@ -59,7 +59,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 return;
             }
 
-            writeLog(`Screenshot requested for platform: ${platform}`);
+            writeLog(`Capturing screen for [${platform}]...`);
 
             chrome.tabs.captureVisibleTab(null, { format: 'jpeg', quality: 65 }, async (dataUrl) => {
                 if (chrome.runtime.lastError || !dataUrl) {
@@ -70,12 +70,23 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 }
 
                 try {
-                    writeLog('Screenshot acquired. Querying backend proxy...');
-                    const result = await solveWithBackendProxy(dataUrl, platform);
-                    writeLog(`AI answer: ${result.winningColor} | Steps: ${result.steps ? 'yes' : 'none'}`);
+                    writeLog(`Querying AI proxy (${pageContext ? 'screenshot + DOM text' : 'screenshot only'})...`);
+                    const result = await solveWithBackendProxy(dataUrl, platform, pageContext);
+                    writeLog(`✅ AI (${result.latencyMs || '?'}ms): "${result.winningColor}"`);
                     sendResponse(result);
                 } catch (err) {
-                    writeLog(`Proxy error: ${err.message}`);
+                    writeLog(`❌ Proxy error: ${err.message}`);
+                    chrome.storage.local.set({
+                        lastAiDebug: {
+                            platform,
+                            status: 'error',
+                            raw: err.message,
+                            answer: '',
+                            steps: '',
+                            latencyMs: 0,
+                            time: new Date().toLocaleTimeString()
+                        }
+                    });
                     sendResponse({ error: err.message });
                 }
             });
@@ -97,7 +108,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 });
 
 // ── Call Backend Proxy with 1x Retry ──────────────────────────────────────────
-async function solveWithBackendProxy(base64Image, platform, retries = 1) {
+async function solveWithBackendProxy(base64Image, platform, pageContext, retries = 1) {
     const config = await chrome.storage.local.get([
         'serverUrl', 'sessionToken', 'model', 'useReasoning', 'reasoningEffort'
     ]);
@@ -106,12 +117,13 @@ async function solveWithBackendProxy(base64Image, platform, retries = 1) {
     const sessionToken = config.sessionToken;
 
     if (!sessionToken) {
-        throw new Error('Not logged in. Open the extension popup to log in or configure your server.');
+        throw new Error('Not logged in. Open the extension popup to log in.');
     }
 
     const payload = {
         platform,
         base64Image,
+        pageContext,
         model: config.model || 'google/gemini-2.5-flash',
         useReasoning: config.useReasoning !== false,
         reasoningEffort: config.reasoningEffort || 'medium'
@@ -133,15 +145,31 @@ async function solveWithBackendProxy(base64Image, platform, retries = 1) {
         }
 
         const data = await response.json();
+
+        // Save full AI output for the Debug tab
+        chrome.storage.local.set({
+            lastAiDebug: {
+                platform,
+                model: data.model || payload.model,
+                status: 'ok',
+                raw: data.rawResponse || data.winningColor || '',
+                answer: data.winningColor || '',
+                steps: data.steps || '',
+                latencyMs: data.latencyMs || 0,
+                time: new Date().toLocaleTimeString()
+            }
+        });
+
         return {
             winningColor: data.winningColor || '',
-            steps: data.steps || ''
+            steps: data.steps || '',
+            latencyMs: data.latencyMs || 0
         };
     } catch (err) {
-        if (retries > 0) {
+        if (retries > 0 && !err.message.includes('Unauthorized')) {
             writeLog(`Request failed (${err.message}). Retrying in 1.5s...`);
             await new Promise(r => setTimeout(r, 1500));
-            return solveWithBackendProxy(base64Image, platform, retries - 1);
+            return solveWithBackendProxy(base64Image, platform, pageContext, retries - 1);
         }
         throw err;
     }

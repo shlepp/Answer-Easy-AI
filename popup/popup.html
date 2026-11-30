@@ -302,17 +302,74 @@
         }
         textarea#logArea {
             width: 100%;
-            height: 70px;
+            height: 170px;
             background: #050505;
             color: var(--accent);
             border: 1px solid var(--border);
             border-radius: 4px;
             font-family: monospace;
-            font-size: 9.5px;
-            padding: 4px;
+            font-size: 10px;
+            padding: 6px;
             box-sizing: border-box;
-            resize: none;
+            resize: vertical;
             margin-top: 4px;
+            line-height: 1.35;
+        }
+
+        /* Tabs */
+        .tabs {
+            display: flex;
+            background: #111315;
+            border-bottom: 1px solid var(--border);
+        }
+        .tab-btn {
+            flex: 1;
+            padding: 8px;
+            background: transparent;
+            border: none;
+            border-bottom: 2px solid transparent;
+            color: #888;
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: 0.15s;
+        }
+        .tab-btn:hover { color: #ccc; }
+        .tab-btn.active {
+            color: var(--accent);
+            border-bottom-color: var(--accent);
+            background: rgba(0, 255, 119, 0.04);
+        }
+
+        .stat-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+            text-align: center;
+        }
+        .stat-box {
+            background: #0b0c0e;
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 6px 4px;
+        }
+        .stat-label { font-size: 9px; color: #777; text-transform: uppercase; }
+        .stat-val { font-size: 13px; font-weight: 700; color: var(--accent); margin-top: 2px; font-family: monospace; }
+        .stat-val.used { color: #ffaa44; }
+        .stat-val.total { color: #aaa; }
+
+        .debug-box {
+            background: #090a0c;
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 7px;
+            font-family: monospace;
+            font-size: 11px;
+            color: #ddd;
+            white-space: pre-wrap;
+            word-break: break-word;
+            max-height: 110px;
+            overflow-y: auto;
         }
     </style>
 </head>
@@ -331,7 +388,12 @@
         </div>
     </div>
 
-    <div class="container">
+    <div class="tabs">
+        <button id="tabControl" class="tab-btn active">⚙️ Control</button>
+        <button id="tabDebug" class="tab-btn">📊 Debug & $</button>
+    </div>
+
+    <div id="controlView" class="container">
         <!-- Quick Solve / Re-Highlight Button -->
         <button id="solveBtn">⚡ Solve / Re-Highlight Question</button>
 
@@ -430,12 +492,53 @@
             </div>
             <div class="hint">💡 Steps only reveal when cursor hovers over answer for ≥ 5s.</div>
         </div>
+    </div>
 
-        <!-- Logs Toggle -->
-        <details>
-            <summary>System Logs</summary>
+    <!-- Debug & Credits Tab -->
+    <div id="debugView" class="container" style="display: none;">
+        <!-- OpenRouter Balance -->
+        <div class="card">
+            <div class="card-title">
+                <span>OpenRouter Balance ($)</span>
+                <button id="refreshCreditsBtn" class="logout-btn" style="padding: 2px 6px; font-size: 10px;">↻ Refresh</button>
+            </div>
+            <div class="stat-grid">
+                <div class="stat-box">
+                    <div class="stat-label">$ Left</div>
+                    <div class="stat-val" id="creditsLeft">--</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">$ Used</div>
+                    <div class="stat-val used" id="creditsUsed">--</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">Total</div>
+                    <div class="stat-val total" id="creditsTotal">--</div>
+                </div>
+            </div>
+            <div id="creditsError" class="hint" style="color: #ff6677; display: none; margin-top: 5px;"></div>
+        </div>
+
+        <!-- Last AI Output -->
+        <div class="card">
+            <div class="card-title">
+                <span>Last AI Output</span>
+                <span id="debugMeta" style="font-size: 10px; color: var(--accent);">--</span>
+            </div>
+            <div style="font-size: 10px; color: #888; margin-bottom: 3px;">Parsed Answer:</div>
+            <div id="debugAnswer" class="debug-box" style="color: var(--accent); font-weight: 700; max-height: 45px; margin-bottom: 6px;">No requests yet.</div>
+            <div style="font-size: 10px; color: #888; margin-bottom: 3px;">Full Raw Response (incl. Steps):</div>
+            <div id="debugRaw" class="debug-box">--</div>
+        </div>
+
+        <!-- Live System Logs -->
+        <div class="card">
+            <div class="card-title">
+                <span>Live System Logs</span>
+                <button id="clearLogsBtn" class="logout-btn" style="padding: 2px 6px; font-size: 10px;">Clear</button>
+            </div>
             <textarea id="logArea" readonly></textarea>
-        </details>
+        </div>
     </div>
 
     <script src="popup.js"></script>
