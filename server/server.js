@@ -94,6 +94,23 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
         return res.status(400).json({ error: 'Username and password required.' });
     }
 
+    // 1. Check env-var admin account first (survives all Render redeploys!)
+    const envAdminUser = (process.env.ADMIN_USERNAME || '').toLowerCase();
+    const envAdminPass = process.env.ADMIN_PASSWORD || '';
+    if (envAdminUser && envAdminPass && username.toLowerCase() === envAdminUser && password === envAdminPass) {
+        // Load encrypted key from db if stored, otherwise empty
+        const dbUser = db.getUser(username);
+        const encryptedApiKey = dbUser?.encryptedApiKey || '';
+        const token = cryptoUtils.createSignedToken(envAdminUser, encryptedApiKey, MASTER_SECRET);
+        return res.json({
+            success: true,
+            token,
+            username: envAdminUser,
+            hasKey: Boolean(encryptedApiKey)
+        });
+    }
+
+    // 2. Normal DB user login
     const user = db.getUser(username);
     if (!user || !cryptoUtils.verifyPassword(password, user.passwordHash)) {
         return res.status(401).json({ error: 'Invalid username or password.' });
@@ -132,7 +149,16 @@ app.post('/api/user/key', authenticate, (req, res) => {
     }
 
     const encrypted = cryptoUtils.encryptKey(apiKey.trim(), MASTER_SECRET);
+
+    // Always try to save to db (works for normal users; env-admin may not exist in db — that's OK)
     db.setApiKey(req.user.username, encrypted);
+
+    // Also ensure env-admin exists in db so their key persists across restarts (best effort)
+    const envAdminUser = (process.env.ADMIN_USERNAME || '').toLowerCase();
+    if (req.user.username.toLowerCase() === envAdminUser && !db.getUser(envAdminUser)) {
+        db.createUser(envAdminUser, 'env-admin-no-password');
+        db.setApiKey(envAdminUser, encrypted);
+    }
 
     // Issue updated signed token containing encrypted key
     const newToken = cryptoUtils.createSignedToken(req.user.username, encrypted, MASTER_SECRET);
