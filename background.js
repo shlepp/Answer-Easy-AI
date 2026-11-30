@@ -129,6 +129,10 @@ async function solveWithBackendProxy(base64Image, platform, pageContext, retries
         reasoningEffort: config.reasoningEffort || 'medium'
     };
 
+    // Manual AbortController timeout — AbortSignal.timeout() is unreliable in MV3 service workers
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(new Error('Request timed out after 30s')), 30000);
+
     try {
         const response = await fetch(`${serverUrl}/api/ai/solve`, {
             method: 'POST',
@@ -137,8 +141,10 @@ async function solveWithBackendProxy(base64Image, platform, pageContext, retries
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(30000)
+            signal: controller.signal
         });
+
+        clearTimeout(timeoutId);
 
         if (!response.ok) {
             const errJson = await response.json().catch(() => ({}));
@@ -167,6 +173,7 @@ async function solveWithBackendProxy(base64Image, platform, pageContext, retries
             latencyMs: data.latencyMs || 0
         };
     } catch (err) {
+        clearTimeout(timeoutId);
         if (retries > 0 && !err.message.includes('Unauthorized')) {
             writeLog(`Request failed (${err.message}). Retrying in 1.5s...`);
             await new Promise(r => setTimeout(r, 1500));

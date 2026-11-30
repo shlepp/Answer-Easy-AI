@@ -20,7 +20,7 @@ function createSysLog(prefix) {
  * Removes all AI-injected stealth classes and inline styles from the page.
  */
 function scrubAllEvidence() {
-    document.querySelectorAll('.ai-stealth, .ai-stealth-ghost, .ai-stealth-bold, .ai-stealth-italic, [title]').forEach(el => {
+    document.querySelectorAll('.ai-stealth, .ai-stealth-ghost, .ai-stealth-bold, .ai-stealth-italic, .ai-stealth[title]').forEach(el => {
         el.classList.remove(
             'ai-stealth',
             'ai-stealth-bold',

@@ -189,7 +189,7 @@ function extractCheckpointContext() {
 function triggerCheckpointAnalysis() {
     if (isAnalyzing) return;
     isAnalyzing = true;
-    sysLog("Capturing screen + DOM context for IT Step Checkpoint...");
+    sysLog("🤔 AI thinking... (Capturing screen + DOM context)");
 
     const pageContext = extractCheckpointContext();
 

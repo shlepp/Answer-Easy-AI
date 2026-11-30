@@ -226,16 +226,25 @@ async function callOpenRouter(modelId, openRouterKey, promptText, base64Image, u
         };
     }
 
-    const aiResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-            'Authorization': `Bearer ${openRouterKey}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': 'https://stealth-proxy.internal'
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(timeoutMs)
-    });
+    // Manual AbortController — AbortSignal.timeout() may not be available in all Node versions on Render
+    const controller = new AbortController();
+    const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
+
+    let aiResponse;
+    try {
+        aiResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${openRouterKey}`,
+                'Content-Type': 'application/json',
+                'HTTP-Referer': 'https://stealth-proxy.internal'
+            },
+            body: JSON.stringify(payload),
+            signal: controller.signal
+        });
+    } finally {
+        clearTimeout(timeoutHandle);
+    }
 
     if (!aiResponse.ok) {
         const errData = await aiResponse.json().catch(() => ({}));
