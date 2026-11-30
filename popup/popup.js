@@ -276,7 +276,18 @@ document.addEventListener('DOMContentLoaded', () => {
             updatePanicUI(false);
             chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
                 if (tabs[0]?.id) {
-                    chrome.tabs.sendMessage(tabs[0].id, { type: 'TRIGGER_SOLVE' });
+                    chrome.tabs.sendMessage(tabs[0].id, { type: 'TRIGGER_SOLVE' }, () => {
+                        if (chrome.runtime.lastError) {
+                            chrome.runtime.sendMessage({
+                                type: 'LOG',
+                                message: '⚠️ Page not connected — please REFRESH the quiz tab (F5) after reloading the extension!'
+                            });
+                            solveBtn.textContent = '⚠️ Refresh Quiz Tab (F5)!';
+                            setTimeout(() => {
+                                solveBtn.textContent = '⚡ Solve Now (Shift+A)';
+                            }, 3000);
+                        }
+                    });
                 }
             });
         });

@@ -37,13 +37,20 @@ try {
 
 // ── Manual trigger via Shift+A ───────────────────────────────────────────────
 document.addEventListener('keydown', (e) => {
-    if (e.shiftKey && e.code === 'KeyA' && !isAnalyzing) {
+    if (e.shiftKey && e.code === 'KeyA') {
         if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
+            return;
+        }
+        if (isAnalyzing) {
+            sysLog("⏳ Already analyzing current question, please wait...");
             return;
         }
 
         chrome.storage.local.get(['panicMode', 'masterEnabled', 'extensionEnabled', 'platformCheckpoint'], (data) => {
-            if (data.masterEnabled === false || data.extensionEnabled === false) return;
+            if (data.masterEnabled === false || data.extensionEnabled === false) {
+                sysLog("⏸️ Shift+A ignored: Extension Master Switch is OFF.");
+                return;
+            }
 
             if (data.panicMode) {
                 chrome.storage.local.set({ panicMode: false }, () => {
@@ -57,7 +64,10 @@ document.addEventListener('keydown', (e) => {
                 return;
             }
 
-            if (data.platformCheckpoint === false) return;
+            if (data.platformCheckpoint === false) {
+                sysLog("⏸️ Shift+A ignored: IT Step platform is disabled in popup.");
+                return;
+            }
 
             sysLog("Manual trigger (Shift+A) activated.");
             if (currentAnswerData && currentAnswerData.questionText === getCurrentQuestionText()) {
@@ -76,7 +86,15 @@ function getCurrentQuestionText() {
     );
     const numElem = document.querySelector('div.flex.justify-between.text-sm.text-slate-400 > span');
     const num = numElem ? numElem.textContent.trim() : '';
-    const text = qElem ? (qElem.innerText || qElem.textContent || '').trim() : '';
+
+    let text = '';
+    if (qElem) {
+        // Clone and strip interactive/injected elements so adding "·" to <option> or typing in <input>
+        // NEVER changes the question text and triggers an infinite re-solve loop!
+        const clone = qElem.cloneNode(true);
+        clone.querySelectorAll('select, input, textarea, .ai-steps-ghost, .ai-match-hint, .ai-fill-hint').forEach(el => el.remove());
+        text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+    }
     return num ? `${num}: ${text}` : text;
 }
 
@@ -191,6 +209,15 @@ function triggerCheckpointAnalysis() {
     isAnalyzing = true;
     sysLog("🤔 AI thinking... (Capturing screen + DOM context)");
 
+    // Safety guard (45s > background's 35s timeout) so it never fires mid-request
+    const safetyTimer = setTimeout(() => {
+        if (isAnalyzing) {
+            isAnalyzing = false;
+            sysLog("⚠️ Analysis timed out waiting for background worker.");
+        }
+    }, 45000);
+
+    const startedForQuestion = getCurrentQuestionText();
     const pageContext = extractCheckpointContext();
 
     chrome.runtime.sendMessage({
@@ -198,11 +225,18 @@ function triggerCheckpointAnalysis() {
         platform: "checkpoint",
         pageContext
     }, (response) => {
+        clearTimeout(safetyTimer);
         isAnalyzing = false;
 
         if (chrome.runtime.lastError) {
             sysLog("Connection error: " + chrome.runtime.lastError.message);
             errorCooldownUntil = Date.now() + 5000;
+            return;
+        }
+
+        // If user switched to a different question while AI was thinking, discard stale response
+        if (getCurrentQuestionText() !== startedForQuestion) {
+            sysLog("⏭️ Discarded stale AI response (question changed while thinking).");
             return;
         }
 
@@ -214,7 +248,7 @@ function triggerCheckpointAnalysis() {
                 currentAnswerData = {
                     answer: response.winningColor,
                     steps: response.steps || '',
-                    questionText: getCurrentQuestionText()
+                    questionText: startedForQuestion
                 };
 
                 if (!data.panicMode) {

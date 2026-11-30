@@ -310,8 +310,8 @@ app.post('/api/ai/solve', authenticate, aiLimiter, async (req, res) => {
 
     try {
         try {
-            // 12-second timeout on primary model so slow/stalled models don't freeze the quiz
-            json = await callOpenRouter(primaryModel, openRouterKey, promptText, base64Image, useReasoning, reasoningEffort, 12000);
+            // 9-second timeout on primary model so stalled models fall back quickly
+            json = await callOpenRouter(primaryModel, openRouterKey, promptText, base64Image, useReasoning, reasoningEffort, 9000);
         } catch (primaryErr) {
             if (primaryModel === FALLBACK_MODEL) {
                 throw primaryErr; // Already using fallback model
@@ -319,7 +319,7 @@ app.post('/api/ai/solve', authenticate, aiLimiter, async (req, res) => {
             console.warn(`[Proxy] Primary model (${primaryModel}) failed/timed out: ${primaryErr.message}. Falling back to ${FALLBACK_MODEL}...`);
             activeModel = FALLBACK_MODEL;
             usedFallback = true;
-            json = await callOpenRouter(FALLBACK_MODEL, openRouterKey, promptText, base64Image, useReasoning, reasoningEffort, 15000);
+            json = await callOpenRouter(FALLBACK_MODEL, openRouterKey, promptText, base64Image, useReasoning, reasoningEffort, 20000);
         }
 
         const latencyMs = Date.now() - startTime;
