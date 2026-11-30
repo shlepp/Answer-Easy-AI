@@ -140,7 +140,7 @@ app.post('/api/user/key', authenticate, (req, res) => {
     res.json({ success: true, token: newToken, message: 'OpenRouter key encrypted and saved successfully.' });
 });
 
-// ── User: Fetch OpenRouter Credits ($ left / used) ───────────────────────────
+// ── User: Fetch OpenRouter Credits ($ left / used for THIS specific key) ─────
 app.get('/api/user/credits', authenticate, async (req, res) => {
     const openRouterKey = cryptoUtils.decryptKey(req.user.encryptedApiKey, MASTER_SECRET);
     if (!openRouterKey) {
@@ -148,19 +148,32 @@ app.get('/api/user/credits', authenticate, async (req, res) => {
     }
 
     try {
-        const resp = await fetch('https://openrouter.ai/api/v1/credits', {
-            headers: { 'Authorization': `Bearer ${openRouterKey}` }
-        });
-        if (!resp.ok) {
-            return res.status(resp.status).json({ error: `OpenRouter HTTP ${resp.status}` });
-        }
-        const json = await resp.json();
-        const total = json.data?.total_credits || 0;
-        const used = json.data?.total_usage || 0;
+        const headers = { 'Authorization': `Bearer ${openRouterKey}` };
+        const [keyResp, creditsResp] = await Promise.all([
+            fetch('https://openrouter.ai/api/v1/auth/key', { headers }),
+            fetch('https://openrouter.ai/api/v1/credits', { headers })
+        ]);
+
+        const keyJson = keyResp.ok ? await keyResp.json().catch(() => ({})) : {};
+        const creditsJson = creditsResp.ok ? await creditsResp.json().catch(() => ({})) : {};
+
+        const keyData = keyJson.data || {};
+        const credData = creditsJson.data || {};
+
+        // Per-key usage (specific to this API key!)
+        const keyUsage = keyData.usage !== undefined ? keyData.usage : (credData.total_usage || 0);
+        // Key limit if set, otherwise account total credits
+        const hasKeyLimit = keyData.limit !== null && keyData.limit !== undefined;
+        const total = hasKeyLimit ? keyData.limit : (credData.total_credits || 0);
+        const remaining = (keyData.limit_remaining !== null && keyData.limit_remaining !== undefined)
+            ? keyData.limit_remaining
+            : Math.max(0, (credData.total_credits || 0) - (credData.total_usage || 0));
+
         res.json({
             totalCredits: total,
-            totalUsage: used,
-            remaining: Math.max(0, total - used)
+            totalUsage: keyUsage,
+            remaining: Math.max(0, remaining),
+            isKeyScoped: true
         });
     } catch (err) {
         res.status(500).json({ error: err.message });
