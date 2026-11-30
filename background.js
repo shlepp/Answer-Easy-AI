@@ -136,7 +136,8 @@ async function solveWithBackendProxy(base64Image, platform, pageContext, retries
                 'Authorization': `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(30000)
         });
 
         if (!response.ok) {

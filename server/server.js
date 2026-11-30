@@ -204,6 +204,49 @@ function parseSteps(rawText) {
     };
 }
 
+const FALLBACK_MODEL = 'google/gemini-2.5-flash';
+
+async function callOpenRouter(modelId, openRouterKey, promptText, base64Image, useReasoning, reasoningEffort, timeoutMs) {
+    const payload = {
+        model: modelId,
+        messages: [{
+            role: 'user',
+            content: [
+                { type: 'text', text: promptText },
+                { type: 'image_url', image_url: { url: base64Image } }
+            ]
+        }],
+        temperature: 0.0
+    };
+
+    if (useReasoning) {
+        payload.reasoning = {
+            effort: reasoningEffort || 'medium',
+            exclude: true
+        };
+    }
+
+    const aiResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+            'Authorization': `Bearer ${openRouterKey}`,
+            'Content-Type': 'application/json',
+            'HTTP-Referer': 'https://stealth-proxy.internal'
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs)
+    });
+
+    if (!aiResponse.ok) {
+        const errData = await aiResponse.json().catch(() => ({}));
+        const err = new Error(errData.error?.message || `OpenRouter HTTP ${aiResponse.status}`);
+        err.status = aiResponse.status;
+        throw err;
+    }
+
+    return await aiResponse.json();
+}
+
 // ── AI Vision Solve Proxy ────────────────────────────────────────────────────
 app.post('/api/ai/solve', authenticate, aiLimiter, async (req, res) => {
     const { platform, base64Image, pageContext, useReasoning, reasoningEffort, model } = req.body;
@@ -224,50 +267,27 @@ app.post('/api/ai/solve', authenticate, aiLimiter, async (req, res) => {
         promptText += `\n\n--- EXTRACTED PAGE TEXT & DROPDOWN OPTIONS (Use this if anything is cut off or hidden inside closed dropdowns) ---\n${pageContext.trim()}`;
     }
 
-    const selectedModel = model || 'google/gemini-2.5-flash';
-
-    const payload = {
-        model: selectedModel,
-        messages: [{
-            role: 'user',
-            content: [
-                { type: 'text', text: promptText },
-                { type: 'image_url', image_url: { url: base64Image } }
-            ]
-        }],
-        temperature: 0.0
-    };
-
-    if (useReasoning) {
-        payload.reasoning = {
-            effort: reasoningEffort || 'medium',
-            exclude: true
-        };
-    }
-
+    const primaryModel = (model || FALLBACK_MODEL).trim();
     const startTime = Date.now();
+    let activeModel = primaryModel;
+    let usedFallback = false;
+    let json;
+
     try {
-        const aiResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${openRouterKey}`,
-                'Content-Type': 'application/json',
-                'HTTP-Referer': 'https://stealth-proxy.internal'
-            },
-            body: JSON.stringify(payload)
-        });
-
-        const latencyMs = Date.now() - startTime;
-
-        if (!aiResponse.ok) {
-            const errData = await aiResponse.json().catch(() => ({}));
-            return res.status(aiResponse.status).json({
-                error: errData.error?.message || `OpenRouter returned HTTP ${aiResponse.status}`,
-                latencyMs
-            });
+        try {
+            // 12-second timeout on primary model so slow/stalled models don't freeze the quiz
+            json = await callOpenRouter(primaryModel, openRouterKey, promptText, base64Image, useReasoning, reasoningEffort, 12000);
+        } catch (primaryErr) {
+            if (primaryModel === FALLBACK_MODEL) {
+                throw primaryErr; // Already using fallback model
+            }
+            console.warn(`[Proxy] Primary model (${primaryModel}) failed/timed out: ${primaryErr.message}. Falling back to ${FALLBACK_MODEL}...`);
+            activeModel = FALLBACK_MODEL;
+            usedFallback = true;
+            json = await callOpenRouter(FALLBACK_MODEL, openRouterKey, promptText, base64Image, useReasoning, reasoningEffort, 15000);
         }
 
-        const json = await aiResponse.json();
+        const latencyMs = Date.now() - startTime;
         const rawContent = json.choices?.[0]?.message?.content?.trim() || '';
         const { answer: answerPart, steps } = parseSteps(rawContent);
         const result = answerPart || rawContent;
@@ -290,13 +310,17 @@ app.post('/api/ai/solve', authenticate, aiLimiter, async (req, res) => {
         res.json({
             winningColor: formattedAnswer,
             steps: steps || '',
-            rawResponse: rawContent,
+            rawResponse: usedFallback ? `[Fallback → ${activeModel}]\n${rawContent}` : rawContent,
             latencyMs,
-            model: selectedModel
+            model: activeModel,
+            usedFallback
         });
 
     } catch (err) {
-        res.status(500).json({ error: 'AI Proxy failed: ' + err.message, latencyMs: Date.now() - startTime });
+        res.status(err.status || 500).json({
+            error: `AI Proxy failed: ${err.message}`,
+            latencyMs: Date.now() - startTime
+        });
     }
 });
 
