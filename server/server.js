@@ -5,6 +5,7 @@ const cryptoUtils = require('./crypto_utils');
 const db = require('./db');
 
 const app = express();
+app.set('trust proxy', 1); // Trust Render's reverse proxy for accurate per-user rate limiting
 const PORT = process.env.PORT || 3000;
 const MASTER_SECRET = process.env.MASTER_SECRET || 'ai-stealth-master-vault-secret-2026';
 const REGISTRATION_LOCKED = process.env.ALLOW_REGISTRATION === 'false';
